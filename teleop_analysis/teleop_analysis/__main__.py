@@ -15,19 +15,33 @@ from teleop_analysis.bag import JointSeries, read_joint_topic
 from teleop_analysis.timing import estimate_lag_s, period_stats
 from teleop_contract import names as topic_names
 
-MIN_MOTION = 0.01  # a lag is meaningless when the reference moves less than this (peak to peak)
+MIN_MOTION = 0.01  # a lag is meaningless when either signal moves less than this (peak to peak)
+
+
+def _moves(t, x, start, stop) -> bool:
+    inside = x[(t >= start) & (t <= stop)]
+    return inside.size > 0 and float(np.ptp(inside)) >= MIN_MOTION
 
 
 def _lag_or_none(ref_t, ref_x, resp_t, resp_x):
-    if float(np.ptp(ref_x)) < MIN_MOTION:
+    """The lag, or None when either signal does not move over the time both cover."""
+    start, stop = max(ref_t[0], resp_t[0]), min(ref_t[-1], resp_t[-1])
+    if not (_moves(ref_t, ref_x, start, stop) and _moves(resp_t, resp_x, start, stop)):
         return None
     return estimate_lag_s(ref_t, ref_x, resp_t, resp_x)
 
 
+def period_plot_x(series: dict[str, JointSeries]) -> dict[str, np.ndarray]:
+    """Time of each period (the later stamp of its pair), on one origin shared by all series."""
+    t0 = min(s.stamps_s[0] for s in series.values())
+    return {label: s.stamps_s[1:] - t0 for label, s in series.items()}
+
+
 def _plot_periods(series: dict[str, JointSeries], path: Path) -> None:
     fig, axes = plt.subplots(len(series), 1, sharex=True, figsize=(9, 7))
+    xs = period_plot_x(series)
     for ax, (label, s) in zip(axes, series.items()):
-        ax.plot(s.stamps_s[1:] - s.stamps_s[0], np.diff(s.stamps_s) * 1000, ".", markersize=2)
+        ax.plot(xs[label], np.diff(s.stamps_s) * 1000, ".", markersize=2)
         ax.set_ylabel(f"{label} period (ms)")
     axes[-1].set_xlabel("time (s)")
     fig.tight_layout()

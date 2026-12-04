@@ -4,6 +4,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
+FLAT_NORM = 1e-9  # norm of a mean-removed part below which the part counts as flat
+
 
 @dataclass(frozen=True)
 class PeriodStats:
@@ -69,7 +71,11 @@ def estimate_lag_s(
             a, b = ref[-k:], resp[: n + k]
         # Correlate the overlapping part on its own, so the unmatched ends cannot bias the peak.
         a, b = a - a.mean(), b - b.mean()
-        scores[i] = np.dot(a, b) / (np.linalg.norm(a) * np.linalg.norm(b) or 1.0)
+        na, nb = np.linalg.norm(a), np.linalg.norm(b)
+        # A flat part has no correlation to speak of; it must not win by default.
+        scores[i] = np.dot(a, b) / (na * nb) if na > FLAT_NORM and nb > FLAT_NORM else -np.inf
+    if not np.isfinite(scores).any():
+        raise ValueError("a signal does not vary within the overlap; no lag can be measured")
     return float(ks[int(np.argmax(scores))] * resolution_s)
 
 

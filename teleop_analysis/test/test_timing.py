@@ -51,3 +51,23 @@ def test_lag_needs_two_samples():
 
 def test_still_noise_rms_ignores_the_offset():
     assert still_noise_rms(np.array([1.0, 1.2, 0.8, 1.0])) == pytest.approx(0.1414, abs=1e-3)
+
+
+def test_a_flat_response_has_no_lag():
+    t = np.arange(0, 10, 0.005)
+    with pytest.raises(ValueError, match="vary"):
+        estimate_lag_s(t, np.sin(t), t, np.full_like(t, 0.3))
+
+
+def test_a_flat_reference_has_no_lag():
+    t = np.arange(0, 10, 0.005)
+    with pytest.raises(ValueError, match="vary"):
+        estimate_lag_s(t, np.full_like(t, 0.3), t, np.sin(t))
+
+
+def test_reference_motion_outside_the_overlap_has_no_lag():
+    t_ref = np.arange(0, 10, 0.005)
+    ref = np.where(t_ref < 3.0, np.sin(t_ref), 0.0)
+    t_resp = np.arange(4.0, 10, 0.005)
+    with pytest.raises(ValueError):
+        estimate_lag_s(t_ref, ref, t_resp, np.sin(t_resp), max_lag_s=1.0)

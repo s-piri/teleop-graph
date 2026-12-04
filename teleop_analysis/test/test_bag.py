@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 from rosbags.rosbag2 import StoragePlugin, Writer
 from rosbags.typesys import Stores, get_typestore
-from teleop_analysis.__main__ import main
-from teleop_analysis.bag import read_joint_topic
+from teleop_analysis.__main__ import _lag_or_none, main, period_plot_x
+from teleop_analysis.bag import JointSeries, read_joint_topic
 
 STORE = get_typestore(Stores.ROS2_HUMBLE)
 JOINT_STATE = "sensor_msgs/msg/JointState"
@@ -117,3 +117,35 @@ def test_cli_with_a_missing_topic_fails_cleanly(tmp_path, capsys):
     assert main([str(bag), "--namespace", "/nero", "--out", str(out)]) == 2
     assert "/nero/feedback/joint_states" in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_a_command_that_never_moves_has_no_lags(tmp_path):
+    bag, out = tmp_path / "bag", tmp_path / "out"
+    t100, t200 = np.arange(0, 10, 0.01), np.arange(0, 10, 0.005)
+    names = ("joint1",)
+    topics = {
+        "/nero/teleop/joint_target": (t100, names, 0.2 * np.sin(t100)[:, None]),
+        "/nero/gate/joint_command": (t200, names, np.zeros((t200.size, 1))),
+        "/nero/feedback/joint_states": (t200, names, np.zeros((t200.size, 1))),
+    }
+    _write_bag(bag, topics)
+    assert main([str(bag), "--namespace", "/nero", "--out", str(out)]) == 0
+    lag = json.loads((out / "summary.json").read_text())["lag_s"]["joint1"]
+    assert lag == {"target_to_command": None, "command_to_measured": None}
+
+
+def test_lag_is_none_when_the_response_is_flat_over_the_overlap():
+    t_resp = np.arange(0, 10, 0.01)
+    moved_early = np.where(t_resp < 2.0, np.sin(3 * t_resp), 0.0)
+    t_ref = np.arange(3, 10, 0.01)
+    assert _lag_or_none(t_ref, np.sin(t_ref), t_resp, moved_early) is None
+    assert _lag_or_none(t_resp, moved_early, t_ref, np.sin(t_ref)) is None
+
+
+def test_period_plots_share_one_time_origin():
+    def series(start):
+        return JointSeries(np.arange(start, start + 1, 0.1), ("j",), np.zeros((10, 1)))
+
+    xs = period_plot_x({"target": series(100.0), "command": series(106.0)})
+    assert xs["target"][0] == pytest.approx(0.1)
+    assert xs["command"][0] == pytest.approx(6.1)
