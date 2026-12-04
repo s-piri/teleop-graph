@@ -12,6 +12,7 @@ setup(
     ],
     install_requires=["setuptools"],
     zip_safe=False,
+    entry_points={"console_scripts": ["gate_node = teleop_gate.node:main"]},
     maintainer="teleop",
     maintainer_email="teleop@example.com",
     description="Safety gate and joint limiter for the teleoperation graph.",

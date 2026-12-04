@@ -12,6 +12,12 @@ setup(
     ],
     install_requires=["setuptools"],
     zip_safe=False,
+    entry_points={
+        "console_scripts": [
+            "fake_arm_node = teleop_fakes.fake_arm_node:main",
+            "fake_leader_node = teleop_fakes.fake_leader_node:main",
+        ]
+    },
     maintainer="teleop",
     maintainer_email="teleop@example.com",
     description="Fake arm and fake input sources for testing the teleoperation graph.",

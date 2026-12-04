@@ -12,8 +12,8 @@ sudo apt-get update
 sudo apt-get install -y software-properties-common curl
 sudo add-apt-repository -y universe
 
-ROS_APT_SOURCE_VERSION="$(curl -s https://api.github.com/repos/ros-infrastructure/ros-apt-source/releases/latest | grep -F "tag_name" | awk -F\" '{print $4}')"
-curl -L -o /tmp/ros2-apt-source.deb \
+ROS_APT_SOURCE_VERSION="$(curl -fsSL https://api.github.com/repos/ros-infrastructure/ros-apt-source/releases/latest | grep -F "tag_name" | awk -F\" '{print $4}')"
+curl -fsSL -o /tmp/ros2-apt-source.deb \
   "https://github.com/ros-infrastructure/ros-apt-source/releases/download/${ROS_APT_SOURCE_VERSION}/ros2-apt-source_${ROS_APT_SOURCE_VERSION}.$(. /etc/os-release && echo "$VERSION_CODENAME")_all.deb"
 sudo dpkg -i /tmp/ros2-apt-source.deb
 
@@ -31,5 +31,7 @@ sudo apt-get install -y \
   python3-pip
 
 pip install rosbags
+# apt's pytest 6.2 is too old for pyproject.toml's consider_namespace_packages option.
+python3 -m pip install 'pytest>=8.1'
 
 echo "Done. Try: source /opt/ros/humble/setup.bash && ros2 pkg list"
