@@ -578,6 +578,27 @@ def test_the_bound_is_never_active_for_the_default_fake_arm_at_the_starting_limi
     assert outputs[-1] == GateOutput(back, GateState.FOLLOWING, NO_REASON)
 
 
+@pytest.mark.parametrize(("speed", "accel", "waits"), [(0.5, 2.5, False), (0.5, 1.5, True)])
+def test_the_bound_holds_back_a_healthy_arm_only_past_the_speed_nero_yaml_gives(
+    speed, accel, waits
+):
+    # nero.yaml: a healthy arm trailing by T = 0.08 s can be led at up to
+    # -a*T + sqrt(a^2*T^2 + 2*a*max_lead): about 0.44 rad/s at 1.5 rad/s^2, 0.53 at 2.5.
+    nero = load_arm_config(packaged_config_path("nero"))
+    arm_joints = len(nero.joint_names) - 1  # the gripper keeps its own limits
+    raised = dataclasses.replace(
+        nero,
+        max_speed=(speed,) * arm_joints + nero.max_speed[arm_joints:],
+        max_accel=(accel,) * arm_joints + nero.max_accel[arm_joints:],
+    )
+    arm = LaggingArm((0.0,) * len(nero.joint_names))  # time constant 0.08 s
+    move = (0.8,) * arm_joints + (0.0,)
+    outputs = noisy_run(Gate(raised), arm, [(move, 6.0)])
+    assert outputs[-1] == GateOutput(move, GateState.FOLLOWING, NO_REASON)  # a whole move
+    shown = {o.reason for o in outputs} - {NO_REASON}
+    assert shown == ({waiting_for(*nero.joint_names[:arm_joints])} if waits else set())
+
+
 def test_a_target_beyond_a_joint_limit_is_not_blamed_on_the_arm(gate):
     arm = LaggingArm((0.95, 0.0))
     engage(gate, 0.0, arm.positions, (5.0, 0.0))  # more than max_lead beyond the 1.0 limit

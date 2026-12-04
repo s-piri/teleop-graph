@@ -5,12 +5,23 @@ A target stream from a teleoperator passes through a safety gate, which alone
 publishes the command the follower arm receives. Logic lives in ROS-free Python
 modules; the ROS nodes are thin wrappers around them.
 
-The gate never lets its command lead the arm's measured position by more than a
-per-joint `max_lead` (in the arm config: 0.1 rad on the Nero's arm joints, none
-on the gripper). When it would, the command waits for the arm and `gate/state`
-reports `catching up` with `waiting for the arm: <joints>`. Releasing the
-deadman or a stop therefore leaves the arm at most `max_lead` to travel, even
-on an arm slower than the gate's limits.
+The gate refuses motion that would take its command further than a per-joint
+`max_lead` from the arm's measured position (in the arm config: 0.1 rad on the
+Nero's arm joints, none on the gripper). Releasing the deadman or a stop
+therefore leaves the arm at most `max_lead` to travel, even on an arm slower
+than the gate's limits. Like the joint limits, the bound never moves the
+command toward the measurement on its own, so a wrong or sagging measurement
+cannot move the arm.
+
+While the bound holds the command back, `gate/state` reports `catching up`
+with `waiting for the arm: <joints>`: those joints are not keeping up with the
+command. Check that the arm is enabled, and compare the arm's own speed
+setting with the gate's `max_speed` and `max_accel`. If the arm is healthy,
+the gate's limits outrun the bound: raise `max_accel` (the `max_lead` comment
+in `nero.yaml` gives the speed the bound allows), not `max_lead`.
+
+`following` means the command has reached the leader's target, not that the
+arm is there; `feedback/joint_states` says where the arm is.
 
 Packages: `teleop_contract` (topic names, arm configuration), `teleop_fakes`,
 `teleop_gate`, `teleop_analysis`, `teleop_bringup`.
@@ -70,7 +81,10 @@ Analyse the bag; this needs no ROS and writes `summary.json`, `periods.png` and
     python3 -m teleop_analysis bags/<name> --namespace /nero --out out/sim
 
 A lag that cannot be measured is `null` in `summary.json`, with a note beside
-it saying why.
+it saying why. A motion that repeats within the search range of 1 s either
+way (a sine faster than 0.5 Hz, say) also gets a note beside its lag giving
+its period: lags that differ by a whole period cannot be told apart, and the
+one nearest zero is reported.
 
 The gate's limiter makes the command trail a moving target by about `v / (2a)`
 seconds, where `v` is the target's speed and `a` the joint's `max_accel`: about

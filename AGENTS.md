@@ -36,11 +36,17 @@ The braking law assumes the next step is as long as this one. With raw tick leng
 one long tick near the end of a move carried the command past its goal and back, so
 uneven ticks bent the command. In fixed pieces they can only delay it.
 
-**The command may not lead the newest measurement by more than `max_lead`, and holding repeats the last command — do not re-read the measurement while holding.**
+**The lead bound refuses motion further than `max_lead` from the newest measurement and never pulls, and holding repeats the last command — do not clamp the command toward the measurement, and do not re-read the measurement while holding.**
 A held command that a slow or stalled arm is still moving toward kept the arm moving
-long after a release or a stop; the bound limits that to `max_lead`. Re-seeding the
-hold from each new measurement instead would let gravity sag walk the arm downward.
-The gripper has no bound, because a jaw stalled on an object is normal.
+long after a release or a stop; refusing motion further than `max_lead` from the
+measurement limits that to `max_lead`. Like the joint limits, the bound never moves the
+command toward the measurement: a two-sided clamp let a wrong reading (0.0 on a joint at
+0.8) or an arm settled further off than `max_lead` drive the arm with the leader still.
+Re-seeding the hold from each new measurement would let gravity sag walk the arm
+downward for the same reason. `waiting for the arm` is decided from the gate's state
+(less speed allowed toward the bounded goal than toward the leader's) and stays at
+least 0.5 s, so measurement noise cannot make it flicker. The gripper has no bound,
+because a jaw stalled on an object is normal.
 
 **The joint topics and the deadman use QoS depth 1 — do not add a queue.**
 Only the newest target, deadman, measurement or command means anything. A queue

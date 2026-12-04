@@ -12,8 +12,11 @@ length it is given, so a late tick cannot carry the command past its goal.
 import math
 from collections.abc import Sequence
 
-MAX_DT_S = 0.05  # a late tick is treated as this long, so it cannot cause a jump
-FLOOR_GUARD_S = 1e-12  # so that 15 ms at a 5 ms period is three pieces despite float error
+MAX_DT_S = 0.05  # the most time one tick may run, carry included, so a late tick cannot jump
+# A tick within this fraction of a period short of whole periods still runs them: tick
+# lengths are differences of float clock readings, good only to about 1e-11 s after a
+# day of uptime, and 15 ms / 5 ms is 2.9999999999999996 in floating point.
+FLOOR_GUARD = 1e-6
 
 
 class JointLimiter:
@@ -29,8 +32,8 @@ class JointLimiter:
         n = len(lower)
         if not (len(upper) == len(max_speed) == len(max_accel) == n):
             raise ValueError("lower, upper, max_speed and max_accel must have equal length")
-        if not (math.isfinite(period_s) and period_s > 0.0):
-            raise ValueError("period_s must be positive and finite")
+        if not (math.isfinite(period_s) and 0.0 < period_s <= MAX_DT_S):
+            raise ValueError(f"period_s must be positive and at most MAX_DT_S ({MAX_DT_S} s)")
         self._lower = tuple(float(x) for x in lower)
         self._upper = tuple(float(x) for x in upper)
         self._max_speed = tuple(float(x) for x in max_speed)
@@ -56,15 +59,17 @@ class JointLimiter:
 
         Normally one piece of the nominal period runs per tick. A tick that brings the
         time owed to two whole periods runs two pieces, one that leaves nothing owed runs
-        none, and a long gap runs at most ``MAX_DT_S`` worth of pieces.
+        none. The time owed, carry included, is capped at ``MAX_DT_S``, so no tick runs
+        more than ``MAX_DT_S`` worth of pieces whatever the period.
         """
         goals = self._checked(target, "target")
         if not math.isfinite(dt):
             raise ValueError("dt must be finite")
         if dt <= 0.0:
             return self.command
-        owed = self._carry_s + min(dt, MAX_DT_S)
-        pieces = 0 if owed <= 0.0 else max(1, int((owed + FLOOR_GUARD_S) // self._period_s))
+        owed = min(self._carry_s + dt, MAX_DT_S)
+        guard = FLOOR_GUARD * self._period_s
+        pieces = 0 if owed <= 0.0 else max(1, int((owed + guard) // self._period_s))
         self._carry_s = owed - pieces * self._period_s
         for _ in range(pieces):
             self._piece(goals)

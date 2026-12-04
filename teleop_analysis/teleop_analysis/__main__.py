@@ -10,16 +10,19 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
-from teleop_contract.arm_config import order_positions
 
 from teleop_analysis.bag import JointSeries, read_joint_topic
-from teleop_analysis.timing import estimate_lag_s, period_stats
+from teleop_analysis.timing import estimate_lag, period_stats
 from teleop_contract import names as topic_names
 
 MIN_MOTION = 0.01  # a lag is meaningless when either signal moves less than this (peak to peak)
 DID_NOT_MOVE = (
     f"one of the two topics moved less than {MIN_MOTION} peak to peak while both were"
     " recording, so there is no lag to measure"
+)
+REPEATS = (
+    "the motion repeats every {period:.2f} s; lags that differ by a whole period cannot be"
+    " told apart"
 )
 PAIRS = {"target_to_command": ("target", "command"), "command_to_measured": ("command", "measured")}
 
@@ -29,30 +32,38 @@ def _moves(t, x, start, stop) -> bool:
     return inside.size > 0 and float(np.ptp(inside)) >= MIN_MOTION
 
 
-def _lag_and_note(ref_t, ref_x, resp_t, resp_x) -> tuple[float | None, str | None]:
-    """The lag and no note, or None and a note saying why there is no number."""
+def _lag_and_note(
+    ref_t, ref_x, resp_t, resp_x, ref_name="reference", resp_name="response"
+) -> tuple[float | None, str | None]:
+    """The lag, or None, and a note: why there is no number, or that the motion repeats
+    so a lag a whole period longer would read the same. The note is None otherwise."""
     start, stop = max(ref_t[0], resp_t[0]), min(ref_t[-1], resp_t[-1])
     both_move = _moves(ref_t, ref_x, start, stop) and _moves(resp_t, resp_x, start, stop)
     # With no overlap at all nothing can be said about motion; the estimate says why.
     if stop > start and not both_move:
         return None, DID_NOT_MOVE
     try:
-        return estimate_lag_s(ref_t, ref_x, resp_t, resp_x), None
+        estimate = estimate_lag(
+            ref_t, ref_x, resp_t, resp_x, ref_name=ref_name, resp_name=resp_name
+        )
     except ValueError as err:
         return None, str(err)
+    if estimate.repeats_every_s is None:
+        return estimate.lag_s, None
+    return estimate.lag_s, REPEATS.format(period=estimate.repeats_every_s)
 
 
 def joint_columns(series: JointSeries, joints: tuple[str, ...]) -> dict[str, np.ndarray]:
-    """Each joint's positions in this topic, matched by name; joints it lacks are left out.
+    """Each joint's positions in this topic, matched by name.
 
-    Matching uses ``order_positions``, the gate's own rule: the order may differ and extra
-    names are ignored.
+    The order may differ and extra names are ignored, as for the gate. A joint the topic
+    lacks, or names more than once, has no column.
     """
-    present = tuple(joint for joint in joints if joint in series.names)
-    columns = order_positions(series.names, range(len(series.names)), present)
-    if columns is None:
-        raise ValueError(f"joint names repeat within a topic: {series.names}")
-    return {joint: series.positions[:, column] for joint, column in zip(present, columns)}
+    return {
+        joint: series.positions[:, series.names.index(joint)]
+        for joint in joints
+        if series.names.count(joint) == 1
+    }
 
 
 def period_plot_x(series: dict[str, JointSeries]) -> dict[str, np.ndarray]:
@@ -95,18 +106,25 @@ def _lags(
     topics: dict[str, str],
     joint: str,
 ) -> dict:
-    """Both lags of one joint, each null with a ``<pair>_note`` sibling when not a number."""
+    """Both lags of one joint. A null has a ``<pair>_note`` sibling saying why; so does a
+    number for a motion that repeats within the search range."""
     out: dict = {}
     for pair, (ref, resp) in PAIRS.items():
-        missing = [label for label in (ref, resp) if joint not in columns[label]]
-        if missing:
-            lag, note = None, f"{joint} is not in {topics[missing[0]]}"
+        unusable = [label for label in (ref, resp) if joint not in columns[label]]
+        if unusable:
+            label = unusable[0]
+            if series[label].names.count(joint) > 1:
+                lag, note = None, f"{joint} appears more than once in {topics[label]}"
+            else:
+                lag, note = None, f"{joint} is not in {topics[label]}"
         else:
             lag, note = _lag_and_note(
                 series[ref].stamps_s,
                 columns[ref][joint],
                 series[resp].stamps_s,
                 columns[resp][joint],
+                ref_name=topics[ref],
+                resp_name=topics[resp],
             )
         out[pair] = lag
         if note is not None:
@@ -129,7 +147,7 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         series = {label: read_joint_topic(args.bag, topic) for label, topic in topics.items()}
-        joints = series["command"].names
+        joints = tuple(dict.fromkeys(series["command"].names))  # each name once
         columns = {label: joint_columns(s, joints) for label, s in series.items()}
         summary = {
             "periods": {

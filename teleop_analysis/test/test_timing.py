@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 from teleop_analysis.timing import (
     LagOutOfRangeError,
+    estimate_lag,
     estimate_lag_s,
     period_stats,
     still_noise_rms,
@@ -98,6 +99,9 @@ def test_stamps_that_are_not_strictly_increasing_are_an_error(which, problem):
     args = (bad, ref, t, resp) if which == "reference" else (t, ref, bad, resp)
     with pytest.raises(ValueError, match=f"{which}.*increasing"):
         estimate_lag_s(*args)
+    named = {"reference": "/nero/gate/joint_command", "response": "/nero/feedback/joint_states"}
+    with pytest.raises(ValueError, match=f"^the {named[which]} stamps are not strictly increasing"):
+        estimate_lag_s(*args, ref_name=named["reference"], resp_name=named["response"])
 
 
 def delayed_sine(frequency_hz, noise_rms=0.0, seed=0):
@@ -120,6 +124,37 @@ def test_a_periodic_signal_reads_the_peak_nearest_zero_lag(frequency_hz):
 def test_a_noisy_periodic_signal_reads_the_peak_nearest_zero_lag(frequency_hz, seed):
     lag = estimate_lag_s(*delayed_sine(frequency_hz, noise_rms=1e-4, seed=seed))
     assert lag == pytest.approx(0.080, abs=RESOLUTION)
+
+
+@pytest.mark.parametrize("noise_rms", [0.0, 1e-4])
+@pytest.mark.parametrize(("frequency_hz", "period_s"), [(1.0, 1.0), (2.0, 0.5), (3.0, 1 / 3)])
+def test_a_motion_that_repeats_within_the_search_range_says_how_often(
+    frequency_hz, period_s, noise_rms
+):
+    estimate = estimate_lag(*delayed_sine(frequency_hz, noise_rms=noise_rms))
+    assert estimate.lag_s == pytest.approx(0.080, abs=RESOLUTION)
+    assert estimate.repeats_every_s == pytest.approx(period_s, abs=0.005)
+
+
+def test_the_cut_off_end_of_the_search_range_does_not_measure_the_period():
+    # 1 Hz, 20 ms lag: the next match, at 1.02 s, lies past the range, so the score is
+    # still rising at +1 s; the period comes from the match at -0.98 s.
+    t = np.arange(0, 10, 0.005)
+    ref = 0.15 * np.sin(2 * np.pi * t)
+    resp = 0.15 * np.sin(2 * np.pi * (t - 0.020))
+    estimate = estimate_lag(t, ref, t, resp)
+    assert estimate.lag_s == pytest.approx(0.020, abs=RESOLUTION)
+    assert estimate.repeats_every_s == pytest.approx(1.0, abs=0.005)
+
+
+@pytest.mark.parametrize("noise_rms", [0.0, 1e-4])
+def test_a_motion_that_does_not_repeat_within_the_search_range_has_no_period(noise_rms):
+    # 0.25 Hz, as in the README's example: it repeats every 4 s, outside +-1 s
+    estimate = estimate_lag(*delayed_sine(0.25, noise_rms=noise_rms))
+    assert estimate.lag_s == pytest.approx(0.080, abs=RESOLUTION)
+    assert estimate.repeats_every_s is None
+    t, target, command = step_through_the_limiter(0.2)
+    assert estimate_lag(t, target, t, command).repeats_every_s is None
 
 
 def test_a_first_order_arm_driven_at_2_hz_reads_its_phase_delay():

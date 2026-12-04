@@ -13,6 +13,8 @@
   <exec_depend>diagnostic_msgs</exec_depend>
   <exec_depend>teleop_contract</exec_depend>
 
+  <test_depend>teleop_fakes</test_depend>
+
   <export>
     <build_type>ament_python</build_type>
   </export>

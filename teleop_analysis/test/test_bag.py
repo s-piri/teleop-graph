@@ -91,9 +91,9 @@ def wave(t, delay, frequency_hz=0.5):
     return 0.2 * np.sin(2 * np.pi * frequency_hz * (t - delay))
 
 
-def rows(t, delay, names=NAMES):
+def rows(t, delay, names=NAMES, frequency_hz=0.5):
     """joint1 follows the wave, the gripper holds 0.03 and any other joint holds 9.0."""
-    columns = {"joint1": wave(t, delay), "gripper": np.full_like(t, 0.03)}
+    columns = {"joint1": wave(t, delay, frequency_hz), "gripper": np.full_like(t, 0.03)}
     return np.column_stack([columns.get(name, np.full_like(t, 9.0)) for name in names])
 
 
@@ -116,8 +116,8 @@ def run_cli(tmp_path, topics):
         for pair in PAIRS:
             if lags[pair] is None:
                 assert lags[f"{pair}_note"], (joint, pair)  # every null says why
-            else:
-                assert f"{pair}_note" not in lags
+            elif f"{pair}_note" in lags:  # a note beside a number says the motion repeats
+                assert "cannot be told apart" in lags[f"{pair}_note"], (joint, pair)
     return summary, out
 
 
@@ -181,6 +181,53 @@ def test_a_joint_missing_from_a_topic_is_named(tmp_path):
     assert (out / "tracking_joint1.png").is_file()
 
 
+CLI_LAGS = {"target_to_command": 0.02, "command_to_measured": 0.08}  # as cli_topics makes them
+
+
+@pytest.mark.parametrize(
+    ("label", "topic", "delay", "nulls"),
+    [
+        ("target", TARGET, 0.0, ["target_to_command"]),
+        ("command", COMMAND, 0.02, ["target_to_command", "command_to_measured"]),
+        ("measured", MEASURED, 0.10, ["command_to_measured"]),
+    ],
+)
+def test_a_joint_named_twice_in_a_topic_has_null_lags_and_the_run_carries_on(
+    tmp_path, label, topic, delay, nulls
+):
+    topics = cli_topics()
+    stamps = topics[topic][0]
+    twice = ("joint1", "gripper", "joint1")
+    topics[topic] = (stamps, twice, rows(stamps, delay, twice))
+    summary, _ = run_cli(tmp_path, topics)
+    assert list(summary["lag_s"]) == ["joint1", "gripper"]
+    lag = summary["lag_s"]["joint1"]
+    for pair, expected in CLI_LAGS.items():
+        if pair in nulls:
+            assert lag[pair] is None
+            assert lag[f"{pair}_note"] == f"joint1 appears more than once in {topic}"
+        else:
+            assert lag[pair] == pytest.approx(expected, abs=0.005)
+    assert summary["periods"][label]["count"] == stamps.size - 1  # periods are kept
+
+
+def test_a_motion_that_repeats_within_the_search_range_has_a_note_beside_its_lag(tmp_path):
+    topics = {
+        TARGET: (T100, NAMES, rows(T100, 0.0, frequency_hz=1.0)),
+        COMMAND: (T200, NAMES, rows(T200, 0.02, frequency_hz=1.0)),
+        MEASURED: (T200, NAMES, rows(T200, 0.10, frequency_hz=1.0)),
+    }
+    summary, _ = run_cli(tmp_path, topics)
+    lag = summary["lag_s"]["joint1"]
+    assert lag["command_to_measured"] == pytest.approx(0.08, abs=0.005)
+    assert lag["target_to_command"] == pytest.approx(0.02, abs=0.005)
+    for pair in PAIRS:
+        assert lag[f"{pair}_note"] == (
+            "the motion repeats every 1.00 s; lags that differ by a whole period cannot be"
+            " told apart"
+        )
+
+
 def test_a_lag_with_too_little_overlap_is_null_and_the_run_carries_on(tmp_path):
     topics = cli_topics()
     late = T100 >= 8.5  # the target overlaps the command for 1.5 s only
@@ -213,7 +260,9 @@ def test_stamps_that_step_back_give_a_null_lag_and_the_run_carries_on(tmp_path):
     summary, _ = run_cli(tmp_path, topics)
     lag = summary["lag_s"]["joint1"]
     assert lag["command_to_measured"] is None
-    assert "not strictly increasing" in lag["command_to_measured_note"]
+    assert lag["command_to_measured_note"].startswith(
+        f"the {MEASURED} stamps are not strictly increasing"
+    )
     assert lag["target_to_command"] == pytest.approx(0.02, abs=0.005)
 
 

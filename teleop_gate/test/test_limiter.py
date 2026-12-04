@@ -233,10 +233,37 @@ def test_a_target_set_to_the_command_while_cruising_brakes_smoothly(lim):
 # left over to the next tick, so uneven ticks can delay the command but cannot bend it.
 
 
-@pytest.mark.parametrize("period_s", [0.0, -DT, math.nan, math.inf])
-def test_the_period_must_be_positive_and_finite(period_s):
+@pytest.mark.parametrize("period_s", [0.0, -DT, math.nan, math.inf, 1.2 * MAX_DT_S])
+def test_the_period_must_be_positive_finite_and_no_longer_than_the_late_tick_cap(period_s):
     with pytest.raises(ValueError):
         JointLimiter([-1.0], [1.0], [0.3], [1.5], period_s=period_s)
+
+
+@pytest.mark.parametrize(("period_s", "carry_s"), [(0.004, 0.003), (0.020, 0.015)])
+def test_a_late_tick_runs_no_more_than_the_cap_even_with_time_carried_over(period_s, carry_s):
+    lim = JointLimiter([-10.0], [10.0], [0.3], [1.5], period_s=period_s)
+    lim.reset([0.0])
+    for _ in range(round(0.5 / period_s)):
+        lim.step([9.0], period_s)  # cruising at 0.3 rad/s, nothing carried over
+    lim.step([9.0], period_s + carry_s)  # one piece, carry_s carried over
+    before = lim.command[0]
+    after = lim.step([9.0], 1.0)[0]
+    pieces = int(MAX_DT_S / period_s + 1e-9)  # whole periods within the cap
+    assert after - before <= 0.3 * MAX_DT_S + 1e-12
+    assert after - before == pytest.approx(0.3 * pieces * period_s, abs=1e-12)
+
+
+@pytest.mark.parametrize("pieces_per_tick", [2, 3])
+def test_ticks_timed_on_a_clock_that_has_run_for_a_day_lose_no_piece(pieces_per_tick):
+    # At 100000 s (about 28 hours of uptime) a clock reading is good to about 1e-11 s, so
+    # a tick of whole periods comes out a hair short or long.
+    tick_s = pieces_per_tick * DT
+    times = [100000.0 + k * tick_s for k in range(400)]
+    lim, twin = make(), make()
+    lim.reset([0.0])
+    twin.reset([0.0])
+    for previous, now in itertools.pairwise(times):
+        assert lim.step([0.9], now - previous) == twin.step([0.9], tick_s)
 
 
 def test_ticks_up_to_1_ms_off_their_5_ms_slots_give_the_same_commands():
@@ -267,15 +294,51 @@ def sometimes_late(late_s, share):
 )
 def test_uneven_ticks_never_carry_the_command_past_a_stationary_goal(limits, tick_length):
     speed, accel = limits
-    for seed in range(50):
+    # Some goals, 0.5355 at 0.3 / 1.5 among them, land with a last-place step back (about
+    # 1e-16) even at constant ticks: rounding, not a reversal, so steps smaller than 1e-12
+    # are ignored.
+    for seed in range(51):
         rng = random.Random(seed)
+        goal = rng.uniform(0.05, 0.9) if seed < 50 else 0.5355
         lim = JointLimiter([-3.0], [3.0], [speed], [accel])
         lim.reset([0.0])
-        goal = rng.uniform(0.05, 0.9)
         cmds = [0.0] + [lim.step([goal], tick_length(rng))[0] for _ in range(1500)]
         assert all(c <= goal + 1e-12 for c in cmds), seed
-        assert all(b >= a for a, b in itertools.pairwise(cmds)), seed  # never reverses
+        assert all(b - a > -1e-12 for a, b in itertools.pairwise(cmds)), seed  # never reverses
         assert cmds[-1] == goal
+
+
+def test_landing_may_step_back_by_a_rounding_error_and_no_more():
+    lim = JointLimiter([-3.0], [3.0], [0.3], [1.5])
+    lim.reset([0.0])
+    cmds = [0.0] + run(lim, 0.5355, 1000)
+    worst = min(b - a for a, b in itertools.pairwise(cmds))
+    assert -1e-12 < worst < 0.0  # the case the tolerance above is for
+    assert cmds[-1] == 0.5355
+
+
+@pytest.mark.parametrize("goal", [0.9, 20.0], ids=["landing", "far"])
+def test_random_tick_lengths_give_the_constant_period_sequence_only_delayed(goal):
+    def lim():
+        j = JointLimiter([-30.0], [30.0], [0.3], [1.5])
+        j.reset([0.0])
+        return j
+
+    nominal = lim()
+    sequence = [0.0] + [nominal.step([goal], DT)[0] for _ in range(6000)]
+    landed = sequence.index(goal) if goal in sequence else len(sequence)
+    rng = random.Random(5)
+    limiter = lim()
+    index, elapsed = 0, 0.0
+    for _ in range(3000):
+        r = rng.random()
+        dt = 1.0 if r < 0.01 else 0.04 if r < 0.04 else 0.0 if r < 0.06 else rng.uniform(0, 0.012)
+        command = limiter.step([goal], dt)[0]
+        # elapsed time, except that no tick lets the time owed grow past the cap
+        elapsed = min(elapsed + dt, index * DT + MAX_DT_S)
+        index = sequence.index(command, index)  # a point of the sequence, in order
+        if index < landed:
+            assert abs(index - elapsed / DT) <= 1  # pieces run, within one
 
 
 @pytest.mark.parametrize("tick_s", [0.004, 0.007])
