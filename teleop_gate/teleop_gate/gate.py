@@ -2,17 +2,17 @@
 
 It starts disarmed and sends nothing. While armed it follows the target only while
 the deadman is held, starting every engagement from the arm's measured position and
-approaching the target through the joint limiter. The command never leads the newest
-measurement by more than a joint's ``max_lead``, so an arm that trails the command
-moves at most that far once the command is held. A stale deadman or target holds
-the last command and needs a new release; stale or invalid feedback latches a stop
-that is cleared only while disarmed.
+approaching the target through the joint limiter. Motion that would take the command
+further than a joint's ``max_lead`` from the newest measurement is refused, so an arm
+that trails the command moves at most that far once the command is held; like the
+joint limits, the bound never moves the command toward the measurement on its own.
+A stale deadman or target holds the last command and needs a new release; stale or
+invalid feedback latches a stop that is cleared only while disarmed.
 
 Every ``now`` is monotonic seconds supplied by the caller; the gate never reads a
 clock. An input is fresh when it was received within ``timeout_s`` of that ``now``.
 """
 
-import copy
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -34,6 +34,7 @@ FEEDBACK_STALE = "feedback stale"
 FEEDBACK_INVALID = "feedback invalid"
 GATE_TICK_LATE = "gate tick late"
 WAITING_FOR_THE_ARM = "waiting for the arm: {joints}"
+WAITING_MIN_S = 0.5  # once shown, "waiting for the arm" stays at least this long
 
 # Why arm() or clear() was refused, said to the operator: what is happening, what to do.
 NO_MEASUREMENT_YET = (
@@ -101,6 +102,8 @@ class Gate:
         self._needs_release = True
         self._last_command: tuple[float, ...] | None = None
         self._last_tick: float | None = None
+        # per joint, when the lead bound last held it back during this engagement
+        self._held_back_at: list[float | None] = [None] * self._joints
 
         self._measured: tuple[float, ...] | None = None
         self._measured_at: float | None = None
@@ -219,24 +222,22 @@ class Gate:
             reason = self._hold_reason(now, deadman_fresh, target_fresh)
             return GateOutput(self._last_command, GateState.HOLDING, reason)
 
-        waiting: tuple[str, ...] = ()
         if self._engaged:
-            dt = now - previous_tick
-            # The bound is limiting a joint when it changed that joint's command: the same
-            # limiter stepped toward the leader's own target would have sent something else.
-            unbounded = copy.deepcopy(self._limiter).step(self._target, dt)
-            command = self._limiter.step(self._bounded_target(), dt)
-            waiting = tuple(
-                name
-                for name, sent, free in zip(self._joint_names, command, unbounded)
-                if sent != free
-            )
+            bounded = self._bounded_target()
+            self._note_held_back(bounded, now)
+            command = self._limiter.step(bounded, now - previous_tick)
         else:
             self._limiter.reset(self._measured)
             command = self._limiter.command
             self._engaged = True
             self._engaged_since_arming = True
+            self._held_back_at = [None] * self._joints
         self._last_command = command
+        waiting = tuple(
+            name
+            for name, at in zip(self._joint_names, self._held_back_at)
+            if at is not None and now - at < WAITING_MIN_S
+        )
         if waiting:
             reason = WAITING_FOR_THE_ARM.format(joints=", ".join(waiting))
             return GateOutput(command, GateState.CATCHING_UP, reason)
@@ -247,12 +248,36 @@ class Gate:
         return GateOutput(command, state, NO_REASON)
 
     def _bounded_target(self) -> tuple[float, ...]:
-        """The leader's target with each bounded joint kept within ``max_lead`` of the newest
-        measurement, so the limiter brakes the command to wait for an arm that trails it."""
+        """The leader's target with motion refused, on each bounded joint, that would take
+        the command further than ``max_lead`` from the newest measurement.
+
+        Like a joint limit, the bound never moves the command toward the measurement on
+        its own: a command already further away than ``max_lead`` may stay where it is,
+        so a wrong or sagging measurement cannot move the arm.
+        """
         return tuple(
-            want if lead is None else min(max(want, measured - lead), measured + lead)
-            for want, measured, lead in zip(self._target, self._measured, self._max_lead)
+            want
+            if lead is None
+            else min(max(want, min(measured - lead, sent)), max(measured + lead, sent))
+            for want, measured, sent, lead in zip(
+                self._target, self._measured, self._limiter.command, self._max_lead
+            )
         )
+
+    def _note_held_back(self, bounded: Sequence[float], now: float) -> None:
+        """Record which joints the bound is holding back at ``now``.
+
+        A joint is held back when its bounded goal differs from the leader's and the speed
+        the limiter may use toward it is below the speed it may use toward the leader's
+        goal (both after the joint limits; equal goals there give equal speeds). This
+        depends on the gate's state, not on one tick's arithmetic, so it holds steady
+        through measurement noise, slow feedback and ticks that run no piece.
+        """
+        free = self._limiter.speeds_toward(self._target)
+        allowed = self._limiter.speeds_toward(bounded)
+        for i, (want, goal, f, b) in enumerate(zip(self._target, bounded, free, allowed)):
+            if goal != want and b < f:
+                self._held_back_at[i] = now
 
     def _hold_reason(self, now: float, deadman_fresh: bool, target_fresh: bool) -> str:
         """What is actually blocking the armed gate from following, most specific first.

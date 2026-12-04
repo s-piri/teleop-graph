@@ -70,6 +70,28 @@ class JointLimiter:
             self._piece(goals)
         return self.command
 
+    def speeds_toward(self, target: Sequence[float]) -> tuple[float, ...]:
+        """The speed each joint may use toward the target from where its command is now.
+
+        Read-only. It is the braking speed for the distance to the target after the joint
+        limits, capped at the joint's ``max_speed``: what the next piece aims for before
+        the acceleration limit. A nearer goal never allows a higher speed.
+        """
+        goals = self._checked(target, "target")
+        speeds = []
+        for i, want in enumerate(goals):
+            cmd = self._cmd[i]
+            goal = min(max(want, min(self._lower[i], cmd)), max(self._upper[i], cmd))
+            speeds.append(self._braking_speed(i, goal - cmd))
+        return tuple(speeds)
+
+    def _braking_speed(self, i: int, err: float) -> float:
+        """Discrete-time braking speed for a distance ``err``, capped at the speed limit:
+        after moving v*dt there is still room to stop."""
+        accel = self._max_accel[i]
+        k = 0.5 * accel * self._period_s
+        return min(self._max_speed[i], -k + math.sqrt(k * k + 2.0 * accel * abs(err)))
+
     def _piece(self, goals: list[float]) -> None:
         """Advance every joint by one nominal period."""
         dt = self._period_s
@@ -81,11 +103,7 @@ class JointLimiter:
             hi = max(self._upper[i], cmd)  # limits never pull inward
             goal = min(max(want, lo), hi)
             err = goal - cmd
-            k = 0.5 * accel * dt
-            # discrete-time braking speed: after moving v*dt there is still room to stop
-            v_want = math.copysign(
-                min(self._max_speed[i], -k + math.sqrt(k * k + 2.0 * accel * abs(err))), err
-            )
+            v_want = math.copysign(self._braking_speed(i, err), err)
             v += min(max(v_want - v, -accel * dt), accel * dt)
             moved = v * dt
             if v * err > 0.0 and abs(moved) >= abs(err) and abs(v) <= accel * dt:

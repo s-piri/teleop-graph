@@ -305,6 +305,32 @@ def test_a_15_ms_tick_equals_three_5_ms_ticks(lim):
     assert run(lim, 0.9, 400) == run(twin, 0.9, 400)  # velocity and carry agree too
 
 
+def test_the_speed_allowed_toward_a_goal_is_read_without_changing_anything(lim):
+    lim.reset([0.2])
+    run(lim, 0.9, 30)
+    twin = make()
+    twin.reset([0.2])
+    run(twin, 0.9, 30)
+    here = lim.command[0]
+    k = 0.5 * 1.5 * DT
+    braking = -k + math.sqrt(k * k + 2.0 * 1.5 * 0.01)  # about 0.17 rad/s for 0.01 rad
+    assert lim.speeds_toward([here]) == (0.0,)
+    assert lim.speeds_toward([here + 0.01]) == pytest.approx((braking,))
+    assert lim.speeds_toward([here - 0.01]) == pytest.approx((braking,))  # either way
+    assert lim.speeds_toward([0.9]) == (0.3,)  # far away: the speed limit
+    with pytest.raises(ValueError):
+        lim.speeds_toward([math.nan])
+    assert run(lim, 0.9, 400) == run(twin, 0.9, 400)  # reading it changed nothing
+
+
+def test_the_speed_allowed_toward_a_goal_is_taken_after_the_joint_limits(lim):
+    lim.reset([0.99])
+    assert lim.speeds_toward([5.0]) == lim.speeds_toward([1.0])
+    assert lim.speeds_toward([5.0])[0] < 0.3  # 0.01 rad from the limit, it must brake
+    lim.reset([1.2])  # outside a limit: it may stay, so no speed further out
+    assert lim.speeds_toward([1.5]) == (0.0,)
+
+
 def test_reset_also_forgets_the_time_carried_over(lim):
     lim.reset([0.0])
     lim.step([0.9], 0.009)  # one piece, 4 ms carried over

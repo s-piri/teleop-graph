@@ -1,6 +1,7 @@
 import dataclasses
 import itertools
 import math
+import random
 
 import pytest
 from teleop_contract.arm_config import ArmConfig, load_arm_config, packaged_config_path
@@ -21,6 +22,7 @@ from teleop_gate.gate import (
     TARGET_STALE,
     WAITING_FOR_DEADMAN,
     WAITING_FOR_THE_ARM,
+    WAITING_MIN_S,
     Gate,
     GateOutput,
     GateState,
@@ -517,14 +519,60 @@ def test_a_stop_stops_a_slow_arm_within_the_bound():
     assert arm.positions[0] - at_stop <= LEAD + 0.001
 
 
-def test_the_bound_is_never_active_for_the_default_fake_arm_at_the_starting_limits():
+def noisy_run(gate, arm, targets, *, noise=0.0, every=1, tick_s=DT, seed=0):
+    """Engage at 0, then tick every tick_s with the deadman held, measuring the arm with
+    seeded gaussian noise (rms ``noise``) on every ``every``-th tick only.
+
+    ``targets`` is a list of (target, seconds), followed in turn; returns the outputs
+    after the engaging tick.
+    """
+    rng = random.Random(seed)
+
+    def measured():
+        return tuple(p + rng.gauss(0.0, noise) for p in arm.positions)
+
+    engage(gate, 0.0, measured(), targets[0][0])
+    outputs = []
+    k = 0
+    for target, seconds in targets:
+        for _ in range(round(seconds / tick_s)):
+            k += 1
+            now = k * tick_s
+            if k % every == 0:
+                gate.on_measured(measured(), now)
+            gate.on_deadman(True, now)
+            gate.on_target(target, now)
+            out = gate.tick(now)
+            arm.step(out.command, tick_s)
+            outputs.append(out)
+    return outputs
+
+
+def changes(outputs):
+    """How many times (state, reason) changes from one output to the next."""
+    return sum(
+        1 for a, b in itertools.pairwise(outputs) if (a.state, a.reason) != (b.state, b.reason)
+    )
+
+
+def assert_steady_once_held(outputs, reason):
+    """Once the bound is first shown holding the arm back it says so steadily to the end."""
+    shown = [i for i, o in enumerate(outputs) if o.reason]
+    assert shown, "the bound never held the arm back"
+    held = outputs[shown[0] :]
+    assert held[0].reason == reason
+    assert changes(held) <= 2, changes(held)
+    assert held[-1] == GateOutput(held[-1].command, GateState.CATCHING_UP, reason)
+
+
+@pytest.mark.parametrize("noise", [0.0, 7.5e-4], ids=["clean", "0.75 mrad"])
+def test_the_bound_is_never_active_for_the_default_fake_arm_at_the_starting_limits(noise):
     nero = load_arm_config(packaged_config_path("nero"))
     gate = Gate(nero)
     arm = LaggingArm((0.0,) * len(nero.joint_names))  # time constant 0.08 s, no own speed limit
     out = (0.8,) * 7 + (0.08,)
     back = (-0.7,) * 7 + (0.0,)
-    engage(gate, 0.0, arm.positions, out)
-    outputs = drive(gate, arm, out, 6.0, DT) + drive(gate, arm, back, 6.0, 6.0 + DT)
+    outputs = noisy_run(gate, arm, [(out, 6.0), (back, 6.0)], noise=noise)
     assert all(o.reason == NO_REASON for o in outputs)
     assert all(o.state in ENGAGED for o in outputs)
     assert outputs[-1] == GateOutput(back, GateState.FOLLOWING, NO_REASON)
@@ -535,6 +583,114 @@ def test_a_target_beyond_a_joint_limit_is_not_blamed_on_the_arm(gate):
     engage(gate, 0.0, arm.positions, (5.0, 0.0))  # more than max_lead beyond the 1.0 limit
     outputs = drive(gate, arm, (5.0, 0.0), 3.0, DT)
     assert outputs[-1] == GateOutput((1.0, 0.0), GateState.CATCHING_UP, NO_REASON)
+
+
+# The lead bound refuses motion further from the measurement, as a joint limit refuses
+# motion further out; it never moves the command toward the measurement on its own.
+
+
+def test_a_wrong_but_finite_measurement_does_not_move_the_command(gate):
+    arm = LaggingArm((0.8, 0.0))
+    engage(gate, 0.0, arm.positions, (0.8, 0.0))
+    before = drive(gate, arm, (0.8, 0.0), 1.0, DT)
+    assert before[-1] == GateOutput((0.8, 0.0), GateState.FOLLOWING, NO_REASON)
+    outputs = []
+    for k in range(round(3.0 / DT)):  # joint1 now reads 0.0: a driver fault or a unit slip
+        now = DT + 1.0 + k * DT
+        gate.on_measured((0.0, arm.positions[1]), now)
+        gate.on_deadman(True, now)
+        gate.on_target((0.8, 0.0), now)
+        out = gate.tick(now)
+        arm.step(out.command, DT)
+        outputs.append(out)
+    assert all(o.command == (0.8, 0.0) for o in outputs)
+    # following says the command has reached the leader's target, not that the arm is there
+    assert all(o.state == GateState.FOLLOWING for o in outputs)
+
+
+SAG = 0.12  # more than max_lead
+
+
+def sagging(gate, command, target, seconds, start):
+    """Tick with joint1 measured SAG below the previous command, as an arm that settles
+    short under load would read; return the outputs."""
+    outputs = []
+    for k in range(round(seconds / DT)):
+        now = start + k * DT
+        gate.on_measured((command[0] - SAG, command[1]), now)
+        gate.on_deadman(True, now)
+        gate.on_target(target, now)
+        out = gate.tick(now)
+        command = out.command
+        outputs.append(out)
+    return outputs
+
+
+def test_an_arm_that_settles_further_off_than_the_bound_does_not_walk_the_command(gate):
+    first = engage(gate, 0.0, (0.5, 0.0), (0.5, 0.0))
+    outputs = sagging(gate, first.command, (0.5, 0.0), 10.0, DT)
+    assert all(o.command == (0.5, 0.0) for o in outputs)
+
+
+def test_beyond_the_bound_motion_away_from_the_arm_is_refused_and_toward_it_followed(gate):
+    first = engage(gate, 0.0, (0.5, 0.0), (0.5, 0.0))
+    settled = sagging(gate, first.command, (0.5, 0.0), 1.0, DT)
+    away = sagging(gate, settled[-1].command, (0.6, 0.0), 2.0, DT + 1.0)
+    assert all(o.command == (0.5, 0.0) for o in away)
+    assert away[-1] == GateOutput((0.5, 0.0), GateState.CATCHING_UP, waiting_for("joint1"))
+    toward = sagging(gate, away[-1].command, (0.4, 0.0), 2.0, DT + 3.0)
+    assert all(0.4 <= o.command[0] <= 0.5 for o in toward)
+    assert_within_the_speed_limit(away[-1].command, toward)
+    assert toward[-1] == GateOutput((0.4, 0.0), GateState.FOLLOWING, NO_REASON)
+
+
+# "waiting for the arm" is decided from the gate's state, so it holds steady through
+# measurement noise, slow feedback and ticks that run no piece of the limiter.
+
+
+@pytest.mark.parametrize("seed", range(3))
+@pytest.mark.parametrize("noise", [1e-4, 7.5e-4], ids=["0.1 mrad", "0.75 mrad"])
+@pytest.mark.parametrize("target", [1.0, 0.11])
+def test_waiting_for_a_stalled_arm_is_steady_under_measurement_noise(target, noise, seed):
+    gate = Gate(config())
+    arm = LaggingArm((0.0, 0.0), stalled=[0, 1])
+    outputs = noisy_run(gate, arm, [((target, 0.0), 5.0)], noise=noise, seed=seed)
+    assert all(o.state != GateState.FOLLOWING for o in outputs)
+    assert_steady_once_held(outputs, waiting_for("joint1"))
+
+
+@pytest.mark.parametrize("noise", [0.0, 7.5e-4], ids=["clean", "0.75 mrad"])
+def test_waiting_for_a_slow_arm_is_steady_with_feedback_every_fourth_tick(noise):
+    gate = Gate(config(lower=(-3.0, -3.0), upper=(3.0, 3.0)))
+    arm = LaggingArm((0.0, 0.0), max_speed=0.15)
+    outputs = noisy_run(gate, arm, [(SLOW_ARM_TARGET, 3.0)], noise=noise, every=4)
+    assert all(o.state != GateState.FOLLOWING for o in outputs)
+    assert_steady_once_held(outputs, waiting_for("joint1"))
+
+
+@pytest.mark.parametrize("target", [1.0, 0.11])
+def test_waiting_for_a_stalled_arm_is_steady_with_4_ms_ticks_at_the_5_ms_period(target):
+    gate = Gate(config())
+    arm = LaggingArm((0.0, 0.0), stalled=[0, 1])
+    outputs = noisy_run(gate, arm, [((target, 0.0), 5.0)], tick_s=0.004)
+    assert all(o.state != GateState.FOLLOWING for o in outputs)
+    assert_steady_once_held(outputs, waiting_for("joint1"))
+
+
+def test_the_waiting_reason_stays_a_while_and_is_never_shown_with_following():
+    gate = Gate(config())
+    arm = LaggingArm((0.0, 0.0), stalled=[0, 1])
+    inside = (0.05, 0.0)  # within the bound: once asked for, nothing holds the command back
+    outputs = noisy_run(gate, arm, [((1.0, 0.0), 2.0), (inside, 1.0)])
+    held, after = outputs[:400], outputs[400:]
+    assert held[-1].reason == waiting_for("joint1")  # the last tick held back, at 2.0 s
+    ages = [(k + 1) * DT for k in range(len(after))]  # time since that tick
+    shown = [o for o, age in zip(after, ages) if age < WAITING_MIN_S - DT / 2]
+    cleared = [o for o, age in zip(after, ages) if age > WAITING_MIN_S + DT / 2]
+    assert all(o.state == GateState.CATCHING_UP for o in shown)
+    assert all(o.reason == waiting_for("joint1") for o in shown)
+    assert shown[-1].command == inside  # the command arrived while the reason was still shown
+    assert all(o == GateOutput(inside, GateState.FOLLOWING, NO_REASON) for o in cleared)
 
 
 def test_arming_with_no_measurement_ever_says_which_topic_to_check(gate):
