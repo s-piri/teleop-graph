@@ -49,16 +49,40 @@ Do the power-cut check (item 2) before any motion of the arm at all.
 
     Answer:
 
+11. What QoS and rate does the vendor node publish its feedback with? Run `ros2 topic info -v /feedback/joint_states` and `ros2 topic hz /feedback/joint_states`. The gate subscribes reliable, depth 1; a best-effort publisher never reaches it.
+
+    Answer:
+
+12. Is the gripper in the same feedback message as the joints? If so, under what name and in what unit?
+
+    Answer:
+
+13. What joint limits does the firmware enforce? Compare them with `teleop_contract/teleop_contract/config/nero.yaml`.
+
+    Answer:
+
+14. On the default (`move_j`) path, what is the firmware's speed setting, and can it be changed?
+
+    Answer:
+
+15. What does the arm do when the vendor's control gate opens while the command differs from where the arm is? Check at low speed, with the arm supported and a small difference first.
+
+    Answer:
+
 ## The leader and the rest
 
-11. What Dynamixel model and how many are on the old leader?
+16. What Dynamixel model and how many are on the old leader?
 
     Answer:
 
-12. Which camera models are there, and how are they connected?
+17. Which camera models are there, and how are they connected?
 
     Answer:
 
-13. Which Flexiv RDK licence tier do we have?
+18. Which Flexiv RDK licence tier do we have?
+
+    Answer:
+
+19. Is there ever a second publisher on `/nero/teleop/joint_target` or `/nero/teleop/deadman`, for example a fake leader left running? Run `ros2 topic info /nero/teleop/joint_target` and `ros2 topic info /nero/teleop/deadman` with the leader running; each should show one publisher.
 
     Answer:

@@ -1,5 +1,5 @@
-pytest
-ruff
+pytest>=8.1
+ruff==0.17.6
 numpy
 matplotlib
 pyyaml

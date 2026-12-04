@@ -1,4 +1,7 @@
-# Joint limits are copied from agx_arm_urdf/nero/urdf/nero_description.urdf.
+# The arm joints' limits (joint1 to joint7) are copied from
+# agx_arm_urdf/nero/urdf/nero_description.urdf. The gripper entry is a
+# placeholder until the real gripper is known: its name, its 0 to 0.1 m range
+# and its speed and acceleration limits are guesses.
 # Arm joints are radians; the gripper is the last entry, jaw opening in metres.
 # max_speed and max_accel are deliberately low starting values, to be raised
 # only at the bench.

@@ -6,6 +6,8 @@
   <maintainer email="teleop@example.com">teleop</maintainer>
   <license>Apache-2.0</license>
 
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-matplotlib</exec_depend>
   <exec_depend>teleop_contract</exec_depend>
 
   <test_depend>teleop_gate</test_depend>
