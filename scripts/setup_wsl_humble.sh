@@ -30,7 +30,7 @@ sudo apt-get install -y \
   python3-matplotlib \
   python3-pip
 
-pip install rosbags
+pip install rosbags==0.11.11
 # apt's pytest 6.2 is too old for pyproject.toml's consider_namespace_packages option.
 python3 -m pip install 'pytest>=8.1'
 

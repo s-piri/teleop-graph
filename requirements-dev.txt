@@ -3,4 +3,4 @@ ruff
 numpy
 matplotlib
 pyyaml
-rosbags
+rosbags==0.11.11

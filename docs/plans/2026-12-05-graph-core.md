@@ -522,6 +522,7 @@ WSL: the Step 2 command — expected: every test passes and none is skipped.
 
 Run `ros2 launch teleop_bringup sim.launch.py` in one WSL shell; in another, `ros2 service call /nero/gate/arm std_srvs/srv/Trigger` then `ros2 topic hz /nero/gate/joint_command`.
 Expected: `success: True`, and a rate close to 200 Hz once the scripted deadman presses.
+(When arming by hand, give the script a later `press_at_s`, for example `script:='{"kind": "hold", "press_at_s": 6.0}'`: the default presses the deadman at 1.0 s, and the gate rightly waits for a new release.)
 
 - [ ] **Step 6: Commit** — `feat: run the fake leader, gate and fake arm as a graph`.
 
@@ -586,6 +587,7 @@ def test_cli_writes_summary_and_plots(tmp_path):
 - [ ] **Step 5: End-to-end check in WSL**
 
 Run `ros2 launch teleop_bringup sim.launch.py record:=true script:='{"kind": "sine", "joint": 0, "amplitude": 0.15, "frequency_hz": 0.25}'`, arm the gate with the service call, stop after 20 s, then `python3 -m teleop_analysis bags/<name> --namespace /nero --out out/sim`. (At this amplitude the sine's peak speed is 0.24 rad/s, under the 0.3 rad/s limit, so the gate is not clipping it.)
+When arming by hand the script needs a later `press_at_s` (add `"press_at_s": 6.0` to the JSON above, then call the arm service about 3 s after launch): the default presses the deadman at 1.0 s, before anyone can arm, and the gate rightly waits for a new release.
 Expected: `summary.json` shows `periods.command.mean_s` within 0.001 of 0.005 and a positive `command_to_measured` lag for `joint1` near the fake arm's 0.08 s time constant. Open `periods.png`; these are the first timing plots of the project.
 
 - [ ] **Step 6: Commit** — `feat: add timing analysis from recorded bags`.
