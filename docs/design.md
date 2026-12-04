@@ -265,6 +265,13 @@ The Nero's URDF gives each joint an effort limit of 100 N·m. It can injure.
   the operator must keep held for the arm to follow. Releasing it makes
   the gate hold the arm in place at once. A separate stop action latches,
   as described under the gate.
+- The gate holds its command, and an arm that trails the command keeps
+  moving toward it. So the command may never lead the arm's newest measured
+  position by more than a per-joint bound (`max_lead`, 0.1 rad to begin
+  with): releasing the deadman or a stop leaves the arm at most that far to
+  travel, even when the arm is slower than the gate's limits or not moving
+  at all. The gripper has no bound, because a jaw stalled on an object is
+  normal.
 - A software stop cannot act if the computer or the driver hangs. So while
   there is no switch in the power circuit, the plug or the supply's own
   switch stays within the operator's reach, and speed limits stay low.

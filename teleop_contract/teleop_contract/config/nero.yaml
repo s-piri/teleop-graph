@@ -8,3 +8,10 @@ lower: [-2.70526, -1.74, -2.75, -1.01, -2.75, -0.7330383, -1.5707963, 0.0]
 upper: [2.70526, 1.74, 2.75, 2.14, 2.75, 0.8726646, 1.5707963, 0.1]
 max_speed: [0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.05]
 max_accel: [1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 0.25]
+# max_lead is the furthest the command may be from the newest measurement, per
+# joint, so the arm can move at most this far after the deadman is released or
+# a stop is called. Set too tight, the command waits for the arm and motion
+# slows: a first-order arm with time constant T trails by speed x T, so 0.1 rad
+# allows about 1.25 rad/s at T = 0.08 s. The gripper has none (null), because a
+# jaw stalled on an object is normal.
+max_lead: [0.1, 0.1, 0.1, 0.1, 0.1, 0.1, 0.1, null]

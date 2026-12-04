@@ -8,7 +8,9 @@ class LaggingArm:
     """Each joint moves toward its command like a first-order lag.
 
     A stalled joint never moves, whatever it is commanded, which models a
-    gripper holding an object or a jammed joint.
+    gripper holding an object or a jammed joint. With ``max_speed`` (rad/s) no
+    joint moves toward its command faster than that, which models an arm whose
+    own firmware is slower than the gate's limits.
     """
 
     def __init__(
@@ -17,11 +19,15 @@ class LaggingArm:
         *,
         time_constant_s: float = 0.08,
         stalled: Iterable[int] = (),
+        max_speed: float | None = None,
     ) -> None:
         if time_constant_s <= 0.0:
             raise ValueError("time_constant_s must be positive")
+        if max_speed is not None and not max_speed > 0.0:
+            raise ValueError("max_speed must be positive")
         self._positions = [float(value) for value in initial]
         self._time_constant_s = float(time_constant_s)
+        self._max_speed = None if max_speed is None else float(max_speed)
         self._stalled = frozenset(stalled)
         for index in self._stalled:
             if not 0 <= index < len(self._positions):
@@ -41,6 +47,11 @@ class LaggingArm:
             return self.positions
         fraction = 1.0 - math.exp(-dt / self._time_constant_s)
         for index, target in enumerate(command):
-            if index not in self._stalled:
-                self._positions[index] += (target - self._positions[index]) * fraction
+            if index in self._stalled:
+                continue
+            move = (target - self._positions[index]) * fraction
+            if self._max_speed is not None:
+                most = self._max_speed * dt
+                move = min(max(move, -most), most)
+            self._positions[index] += move
         return self.positions

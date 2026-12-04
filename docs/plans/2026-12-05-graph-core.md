@@ -367,6 +367,8 @@ else:
 - `stop(reason)` latches from any state. `disarm()` does not clear it. `clear()` returns `False` while armed and clears only while disarmed.
 - A target of the wrong length or with a non-finite value is ignored (reason `"target invalid"` is reported while holding). A measurement like that while armed stops the gate with `"feedback invalid"`.
 
+**Added after the final review:** holding repeated a command that could lead a slow or stalled arm without limit, so the arm kept moving after a release or a stop. The arm config now has a required per-joint `max_lead` (`null` for no bound, as on the gripper). On every engaged tick after the engaging one, a bounded joint's target is clamped to within `max_lead` of the newest measurement before the limiter, so the command brakes to wait for the arm. While that changes the command the state is `CATCHING_UP` with reason `"waiting for the arm: <joints>"`, never `FOLLOWING`. `test_a_stalled_joint_is_not_a_fault` became two tests: a stalled bounded joint waits within its bound, and a stalled gripper without a bound is still followed; neither is a fault.
+
 - [ ] **Step 1: Write the failing tests**
 
 Helpers: `cfg` is a two-joint `ArmConfig` (`lower=(-1,-1)`, `upper=(1,1)`, `max_speed=(0.3,0.3)`, `max_accel=(1.5,1.5)`); `engage(gate, t)` feeds a measurement, arms, feeds release then press and a target, and ticks; a `drive(gate, arm, target, seconds, start)` loop at 200 Hz feeds `arm.positions` as the measurement, a pressed deadman and the target every tick, steps the `LaggingArm` with each command, and returns the outputs.

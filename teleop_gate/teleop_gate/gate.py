@@ -2,7 +2,9 @@
 
 It starts disarmed and sends nothing. While armed it follows the target only while
 the deadman is held, starting every engagement from the arm's measured position and
-approaching the target through the joint limiter. A stale deadman or target holds
+approaching the target through the joint limiter. The command never leads the newest
+measurement by more than a joint's ``max_lead``, so an arm that trails the command
+moves at most that far once the command is held. A stale deadman or target holds
 the last command and needs a new release; stale or invalid feedback latches a stop
 that is cleared only while disarmed.
 
@@ -10,6 +12,7 @@ Every ``now`` is monotonic seconds supplied by the caller; the gate never reads 
 clock. An input is fresh when it was received within ``timeout_s`` of that ``now``.
 """
 
+import copy
 import math
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -30,6 +33,7 @@ TARGET_STALE = "target stale"
 TARGET_INVALID = "target invalid"
 FEEDBACK_STALE = "feedback stale"
 FEEDBACK_INVALID = "feedback invalid"
+WAITING_FOR_THE_ARM = "waiting for the arm: {joints}"
 
 
 class GateState(str, Enum):
@@ -51,11 +55,12 @@ class Gate:
     def __init__(
         self, config: "ArmConfig", *, timeout_s: float = 0.2, follow_tolerance: float = 0.02
     ) -> None:
-        self._joints = len(config.joint_names)
-        if len(config.lower) != self._joints:
-            raise ValueError(
-                f"config has {self._joints} joint names but {len(config.lower)} limits"
-            )
+        self._joint_names = tuple(config.joint_names)
+        self._joints = len(self._joint_names)
+        for field in ("lower", "max_lead"):
+            if len(getattr(config, field)) != self._joints:
+                raise ValueError(f"config has {self._joints} joint names but {field} does not")
+        self._max_lead = tuple(config.max_lead)
         self._limiter = JointLimiter(config.lower, config.upper, config.max_speed, config.max_accel)
         self._timeout_s = float(timeout_s)
         self._follow_tolerance = float(follow_tolerance)
@@ -153,19 +158,40 @@ class Gate:
             reason = self._hold_reason(now, deadman_fresh, target_fresh)
             return GateOutput(self._last_command, GateState.HOLDING, reason)
 
+        waiting: tuple[str, ...] = ()
         if self._engaged:
-            command = self._limiter.step(self._target, now - previous_tick)
+            dt = now - previous_tick
+            # The bound is limiting a joint when it changed that joint's command: the same
+            # limiter stepped toward the leader's own target would have sent something else.
+            unbounded = copy.deepcopy(self._limiter).step(self._target, dt)
+            command = self._limiter.step(self._bounded_target(), dt)
+            waiting = tuple(
+                name
+                for name, sent, free in zip(self._joint_names, command, unbounded)
+                if sent != free
+            )
         else:
             self._limiter.reset(self._measured)
             command = self._limiter.command
             self._engaged = True
             self._engaged_since_arming = True
         self._last_command = command
+        if waiting:
+            reason = WAITING_FOR_THE_ARM.format(joints=", ".join(waiting))
+            return GateOutput(command, GateState.CATCHING_UP, reason)
         following = all(
             abs(want - sent) <= self._follow_tolerance for want, sent in zip(self._target, command)
         )
         state = GateState.FOLLOWING if following else GateState.CATCHING_UP
         return GateOutput(command, state, NO_REASON)
+
+    def _bounded_target(self) -> tuple[float, ...]:
+        """The leader's target with each bounded joint kept within ``max_lead`` of the newest
+        measurement, so the limiter brakes the command to wait for an arm that trails it."""
+        return tuple(
+            want if lead is None else min(max(want, measured - lead), measured + lead)
+            for want, measured, lead in zip(self._target, self._measured, self._max_lead)
+        )
 
     def _hold_reason(self, now: float, deadman_fresh: bool, target_fresh: bool) -> str:
         """What is actually blocking the armed gate from following, most specific first.

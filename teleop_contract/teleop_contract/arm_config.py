@@ -19,13 +19,15 @@ class ArmConfig:
     upper: tuple[float, ...]
     max_speed: tuple[float, ...]
     max_accel: tuple[float, ...]
+    max_lead: tuple[float | None, ...]
 
 
 def packaged_config_path(arm: str) -> Path:
     return Path(str(resources.files("teleop_contract") / "config" / f"{arm}.yaml"))
 
 
-def _vector(data: dict, field: str, count: int) -> tuple[float, ...]:
+def _vector(data: dict, field: str, count: int, *, nullable: bool = False) -> tuple:
+    """The field's list of numbers; with ``nullable``, null entries are kept as None."""
     raw = data.get(field)
     if not isinstance(raw, (list, tuple)):
         raise ValueError(f"{field}: missing or not a list")
@@ -33,6 +35,9 @@ def _vector(data: dict, field: str, count: int) -> tuple[float, ...]:
         raise ValueError(f"{field}: expected {count} values, got {len(raw)}")
     values = []
     for item in raw:
+        if item is None and nullable:
+            values.append(None)
+            continue
         if isinstance(item, bool) or not isinstance(item, (int, float)):
             raise ValueError(f"{field}: {item!r} is not a number")
         if not math.isfinite(item):
@@ -67,8 +72,11 @@ def load_arm_config(path: str | Path) -> ArmConfig:
     for low, high in zip(vectors["lower"], vectors["upper"]):
         if not low < high:
             raise ValueError("lower: every lower limit must be below its upper limit")
+    max_lead = _vector(data, "max_lead", count, nullable=True)
+    if any(lead is not None and lead <= 0.0 for lead in max_lead):
+        raise ValueError("max_lead: every value must be positive, or null for no bound")
 
-    return ArmConfig(name=name, joint_names=tuple(names), **vectors)
+    return ArmConfig(name=name, joint_names=tuple(names), max_lead=max_lead, **vectors)
 
 
 def order_positions(

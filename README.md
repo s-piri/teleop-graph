@@ -5,6 +5,13 @@ A target stream from a teleoperator passes through a safety gate, which alone
 publishes the command the follower arm receives. Logic lives in ROS-free Python
 modules; the ROS nodes are thin wrappers around them.
 
+The gate never lets its command lead the arm's measured position by more than a
+per-joint `max_lead` (in the arm config: 0.1 rad on the Nero's arm joints, none
+on the gripper). When it would, the command waits for the arm and `gate/state`
+reports `catching up` with `waiting for the arm: <joints>`. Releasing the
+deadman or a stop therefore leaves the arm at most `max_lead` to travel, even
+on an arm slower than the gate's limits.
+
 Packages: `teleop_contract` (topic names, arm configuration), `teleop_fakes`,
 `teleop_gate`, `teleop_analysis`, `teleop_bringup`.
 

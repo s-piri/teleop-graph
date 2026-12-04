@@ -36,3 +36,31 @@ def test_wrong_length_command_is_an_error():
     arm = LaggingArm([0.0, 0.0])
     with pytest.raises(ValueError):
         arm.step([1.0], 0.005)
+
+
+def test_an_own_speed_limit_caps_each_joint_toward_its_command():
+    arm = LaggingArm([0.0, 0.0], max_speed=0.15)
+    previous = arm.positions
+    for _ in range(200):  # 1 s
+        now = arm.step([1.0, -1.0], 0.005)
+        assert all(abs(b - a) <= 0.15 * 0.005 + 1e-12 for a, b in zip(previous, now))
+        previous = now
+    assert arm.positions == pytest.approx((0.15, -0.15), abs=1e-9)
+
+
+def test_near_its_command_a_speed_limited_arm_still_lags_first_order():
+    limited, free = LaggingArm([0.0], max_speed=0.15), LaggingArm([0.0])
+    for _ in range(100):
+        assert limited.step([0.001], 0.005) == free.step([0.001], 0.005)
+
+
+def test_without_an_own_speed_limit_the_arm_is_unchanged():
+    arm, twin = LaggingArm([0.0], max_speed=None), LaggingArm([0.0])
+    for _ in range(100):
+        assert arm.step([1.0], 0.005) == twin.step([1.0], 0.005)
+
+
+@pytest.mark.parametrize("max_speed", [0.0, -0.1, math.nan])
+def test_an_own_speed_limit_must_be_positive(max_speed):
+    with pytest.raises(ValueError):
+        LaggingArm([0.0], max_speed=max_speed)

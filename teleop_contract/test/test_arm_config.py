@@ -39,6 +39,7 @@ def test_nero_config_matches_the_urdf():
     assert cfg.upper == (2.70526, 1.74, 2.75, 2.14, 2.75, 0.8726646, 1.5707963, 0.1)
     assert cfg.max_speed == (0.3,) * 7 + (0.05,)
     assert cfg.max_accel == (1.5,) * 7 + (0.25,)
+    assert cfg.max_lead == (0.1,) * 7 + (None,)
 
 
 def _write_edited(tmp_path, edit):
@@ -56,12 +57,23 @@ def _write_edited(tmp_path, edit):
         ({"max_speed": [0.0] * 8}, "max_speed"),  # not positive
         ({"upper": [float("nan")] * 8}, "upper"),  # not finite
         ({"joint_names": ["a"] * 8}, "joint_names"),  # duplicates
+        ({"max_lead": [0.1] * 7}, "max_lead"),  # wrong length
+        ({"max_lead": [0.0] * 8}, "max_lead"),  # zero
+        ({"max_lead": [0.1] * 7 + [-0.1]}, "max_lead"),  # negative
+        ({"max_lead": [0.1] * 7 + [float("inf")]}, "max_lead"),  # not finite
+        ({"max_lead": [float("nan")] + [0.1] * 7}, "max_lead"),  # not finite
+        ({"max_lead": [0.1] * 7 + [True]}, "max_lead"),  # not a number
     ],
 )
 def test_bad_config_is_rejected_naming_the_field(tmp_path, edit, field):
     path = _write_edited(tmp_path, edit)
     with pytest.raises(ValueError, match=field):
         load_arm_config(path)
+
+
+def test_a_null_lead_bound_means_no_bound_for_that_joint(tmp_path):
+    path = _write_edited(tmp_path, {"max_lead": [None, 0.25] + [0.1] * 5 + [None]})
+    assert load_arm_config(path).max_lead == (None, 0.25) + (0.1,) * 5 + (None,)
 
 
 def test_lower_must_be_below_upper(tmp_path):
@@ -72,12 +84,13 @@ def test_lower_must_be_below_upper(tmp_path):
         load_arm_config(path)
 
 
-def test_missing_field_is_rejected_naming_it(tmp_path):
+@pytest.mark.parametrize("field", ["max_accel", "max_lead"])
+def test_missing_field_is_rejected_naming_it(tmp_path, field):
     data = yaml.safe_load(NERO.read_text())
-    del data["max_accel"]
+    del data[field]
     path = tmp_path / "nero.yaml"
     path.write_text(yaml.safe_dump(data))
-    with pytest.raises(ValueError, match="max_accel"):
+    with pytest.raises(ValueError, match=field):
         load_arm_config(path)
 
 

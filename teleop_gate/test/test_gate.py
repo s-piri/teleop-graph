@@ -1,8 +1,9 @@
+import dataclasses
 import itertools
 import math
 
 import pytest
-from teleop_contract.arm_config import ArmConfig
+from teleop_contract.arm_config import ArmConfig, load_arm_config, packaged_config_path
 from teleop_fakes.arm_model import LaggingArm
 from teleop_gate.gate import (
     DEADMAN_RELEASED,
@@ -14,6 +15,7 @@ from teleop_gate.gate import (
     TARGET_INVALID,
     TARGET_STALE,
     WAITING_FOR_DEADMAN,
+    WAITING_FOR_THE_ARM,
     Gate,
     GateOutput,
     GateState,
@@ -21,20 +23,32 @@ from teleop_gate.gate import (
 
 DT = 0.005  # 200 Hz
 TIMEOUT = 0.2
+LEAD = 0.1  # max_lead of every joint in the test config
 ENGAGED = (GateState.CATCHING_UP, GateState.FOLLOWING)
 GOAL = (0.5, 0.5)
 
 
-@pytest.fixture
-def cfg():
-    return ArmConfig(
+def config(**changes):
+    """A two-joint config; keyword arguments replace its fields."""
+    base = ArmConfig(
         name="test",
         joint_names=("joint1", "joint2"),
         lower=(-1.0, -1.0),
         upper=(1.0, 1.0),
         max_speed=(0.3, 0.3),
         max_accel=(1.5, 1.5),
+        max_lead=(LEAD, LEAD),
     )
+    return dataclasses.replace(base, **changes)
+
+
+def waiting_for(*joints):
+    return WAITING_FOR_THE_ARM.format(joints=", ".join(joints))
+
+
+@pytest.fixture
+def cfg():
+    return config()
 
 
 @pytest.fixture
@@ -408,24 +422,102 @@ def test_arming_again_while_armed_changes_nothing(cfg):
     assert drive(gate, arm, GOAL, 0.3, t) == drive(twin, twin_arm, GOAL, 0.3, t)
 
 
-def test_a_stalled_joint_is_not_a_fault(gate):
+def assert_within_the_speed_limit(first, outputs):
+    commands = [first] + [o.command for o in outputs]
+    for a, b in itertools.pairwise(commands):
+        assert all(abs(cb - ca) <= 0.3 * DT + 1e-9 for ca, cb in zip(a, b))
+
+
+def test_a_stalled_joint_waits_within_its_bound_and_is_not_a_fault(gate):
     arm = LaggingArm((0.0, 0.0), stalled=[1])
-    engage(gate, 0.0, arm.positions, GOAL)
+    first = engage(gate, 0.0, arm.positions, GOAL)
     outputs = drive(gate, arm, GOAL, 5.0, DT)
-    assert all(o.state in ENGAGED for o in outputs)
-    assert outputs[-1].state == GateState.FOLLOWING
-    assert outputs[-1].command[1] == 0.5
+    assert_within_the_speed_limit(first.command, outputs)  # the bound is reached by braking
+    assert all(o.state == GateState.CATCHING_UP for o in outputs)  # never following, no stop
+    assert outputs[-1] == GateOutput((0.5, LEAD), GateState.CATCHING_UP, waiting_for("joint2"))
     assert arm.positions[1] == 0.0
 
 
-def test_a_config_with_mismatched_lengths_is_refused():
-    config = ArmConfig(
-        name="test",
-        joint_names=("joint1",),
-        lower=(-1.0, -1.0),
-        upper=(1.0, 1.0),
-        max_speed=(0.3, 0.3),
-        max_accel=(1.5, 1.5),
+def test_a_stalled_gripper_without_a_bound_is_not_a_fault():
+    gate = Gate(config(joint_names=("joint1", "gripper"), max_lead=(LEAD, None)))
+    arm = LaggingArm((0.0, 0.0), stalled=[1])  # a jaw closed on an object
+    engage(gate, 0.0, arm.positions, GOAL)
+    outputs = drive(gate, arm, GOAL, 5.0, DT)
+    assert all(o.state in ENGAGED for o in outputs)
+    assert all(o.reason == NO_REASON for o in outputs)
+    assert outputs[-1] == GateOutput(GOAL, GateState.FOLLOWING, NO_REASON)
+    assert arm.positions[1] == 0.0
+
+
+def test_an_arm_that_does_not_move_is_never_led_further_than_the_bound(gate):
+    arm = LaggingArm((0.0, 0.0), stalled=[0, 1])  # not enabled, say, while the deadman is held
+    first = engage(gate, 0.0, arm.positions, GOAL)
+    outputs = drive(gate, arm, GOAL, 5.0, DT)
+    assert_within_the_speed_limit(first.command, outputs)
+    for o in outputs:
+        assert all(abs(sent - 0.0) <= LEAD + 1e-9 for sent in o.command)
+    assert all(o.state == GateState.CATCHING_UP for o in outputs)  # never following, no stop
+    assert outputs[-1] == GateOutput(
+        (LEAD, LEAD), GateState.CATCHING_UP, waiting_for("joint1", "joint2")
     )
+
+
+SLOW_ARM_TARGET = (1.0, 0.0)
+SLOW_ARM_ACTS_AT = 3.0
+
+
+def slow_arm_until_the_operator_acts():
+    """Gate limit 0.3 rad/s, an arm that moves at most 0.15 rad/s, target 1.0 rad on joint1."""
+    gate = Gate(config(lower=(-3.0, -3.0), upper=(3.0, 3.0)))
+    arm = LaggingArm((0.0, 0.0), max_speed=0.15)
+    engage(gate, 0.0, arm.positions, SLOW_ARM_TARGET)
+    before = drive(gate, arm, SLOW_ARM_TARGET, SLOW_ARM_ACTS_AT, DT)
+    assert all(o.state != GateState.FOLLOWING for o in before)
+    assert before[-1].state == GateState.CATCHING_UP
+    assert before[-1].reason == waiting_for("joint1")
+    return gate, arm, before[-1].command
+
+
+def test_releasing_the_deadman_stops_a_slow_arm_within_the_bound():
+    gate, arm, held = slow_arm_until_the_operator_acts()
+    at_release = arm.positions[0]
+    after = drive(gate, arm, SLOW_ARM_TARGET, 10.0, SLOW_ARM_ACTS_AT + DT, deadman=False)
+    assert all(o == GateOutput(held, GateState.HOLDING, DEADMAN_RELEASED) for o in after)
+    assert arm.positions[0] - at_release <= LEAD + 0.001
+
+
+def test_a_stop_stops_a_slow_arm_within_the_bound():
+    gate, arm, held = slow_arm_until_the_operator_acts()
+    at_stop = arm.positions[0]
+    gate.stop("operator stop")
+    after = drive(gate, arm, SLOW_ARM_TARGET, 10.0, SLOW_ARM_ACTS_AT + DT)
+    assert all(o == GateOutput(held, GateState.STOPPED, "operator stop") for o in after)
+    assert arm.positions[0] - at_stop <= LEAD + 0.001
+
+
+def test_the_bound_is_never_active_for_the_default_fake_arm_at_the_starting_limits():
+    nero = load_arm_config(packaged_config_path("nero"))
+    gate = Gate(nero)
+    arm = LaggingArm((0.0,) * len(nero.joint_names))  # time constant 0.08 s, no own speed limit
+    out = (0.8,) * 7 + (0.08,)
+    back = (-0.7,) * 7 + (0.0,)
+    engage(gate, 0.0, arm.positions, out)
+    outputs = drive(gate, arm, out, 6.0, DT) + drive(gate, arm, back, 6.0, 6.0 + DT)
+    assert all(o.reason == NO_REASON for o in outputs)
+    assert all(o.state in ENGAGED for o in outputs)
+    assert outputs[-1] == GateOutput(back, GateState.FOLLOWING, NO_REASON)
+
+
+def test_a_target_beyond_a_joint_limit_is_not_blamed_on_the_arm(gate):
+    arm = LaggingArm((0.95, 0.0))
+    engage(gate, 0.0, arm.positions, (5.0, 0.0))  # more than max_lead beyond the 1.0 limit
+    outputs = drive(gate, arm, (5.0, 0.0), 3.0, DT)
+    assert outputs[-1] == GateOutput((1.0, 0.0), GateState.CATCHING_UP, NO_REASON)
+
+
+@pytest.mark.parametrize(
+    "change", [{"joint_names": ("joint1",)}, {"lower": (-1.0,)}, {"max_lead": (LEAD,)}]
+)
+def test_a_config_with_mismatched_lengths_is_refused(change):
     with pytest.raises(ValueError):
-        Gate(config)
+        Gate(config(**change))
