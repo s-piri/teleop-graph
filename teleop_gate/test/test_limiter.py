@@ -119,15 +119,6 @@ def test_two_joints_are_independent():
     assert out == (0.5, 0.5)
 
 
-def velocities(cmds, start):
-    return [(b - a) / DT for a, b in itertools.pairwise([start] + cmds)]
-
-
-def assert_accel_ok(cmds, start):
-    vel = [0.0] + velocities(cmds, start)
-    assert all(abs(b - a) <= 1.5 * DT + 1e-9 for a, b in itertools.pairwise(vel))
-
-
 def test_random_targets_respect_speed_acceleration_and_limits(lim):
     rng = random.Random(1234)
     lim.reset([0.0])
@@ -183,3 +174,38 @@ def test_a_bad_target_leaves_every_joint_unchanged():
         lim.step([0.5, math.nan], DT)
     assert lim.command == twin.command
     assert lim.step([0.9, 0.9], DT) == twin.step([0.9, 0.9], DT)
+
+
+# Landing exactly on the target moves the command by less than v*dt, so the velocity seen in
+# command differences can drop a little more on that tick (and rebound on the next): allow double.
+def assert_accel_ok(cmds, target_after, start=0.0):
+    """target_after maps tick index to the target in force on that tick."""
+    prev, prev_v = start, 0.0
+    allowed_double = -1
+    for k, cmd in enumerate(cmds):
+        v = (cmd - prev) / DT
+        landing = cmd == target_after[k] and prev != target_after[k]
+        if landing:
+            allowed_double = k + 1
+        limit = 1.5 * DT * (2 if k <= allowed_double else 1) + 1e-9
+        assert abs(v - prev_v) <= limit, (k, v, prev_v)
+        prev, prev_v = cmd, v
+
+
+def test_a_target_reversal_brakes_within_the_acceleration_limit(lim):
+    lim.reset([0.0])
+    first = run(lim, 0.9, 200)
+    new_target = lim.command[0] - 0.001
+    second = run(lim, new_target, 600)
+    assert_accel_ok(first + second, [0.9] * 200 + [new_target] * 600)
+    assert max(second) - new_target <= 0.3**2 / (2 * 1.5) + 0.002
+    assert second[-1] == new_target
+
+
+def test_a_target_set_to_the_command_while_cruising_brakes_smoothly(lim):
+    lim.reset([0.0])
+    first = run(lim, 0.9, 200)
+    new_target = lim.command[0]
+    second = run(lim, new_target, 600)
+    assert_accel_ok(first + second, [0.9] * 200 + [new_target] * 600)
+    assert second[-1] == new_target
