@@ -1,0 +1,193 @@
+"""The gate: the only thing allowed to command the arm. A ROS-free state machine.
+
+It starts disarmed and sends nothing. While armed it follows the target only while
+the deadman is held, starting every engagement from the arm's measured position and
+approaching the target through the joint limiter. A stale deadman or target holds
+the last command and needs a new release; stale or invalid feedback latches a stop
+that is cleared only while disarmed.
+
+Every ``now`` is monotonic seconds supplied by the caller; the gate never reads a
+clock. An input is fresh when it was received within ``timeout_s`` of that ``now``.
+"""
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+from enum import Enum
+from typing import TYPE_CHECKING
+
+from teleop_gate.limiter import JointLimiter
+
+if TYPE_CHECKING:
+    from teleop_contract.arm_config import ArmConfig
+
+NO_REASON = ""
+WAITING_FOR_DEADMAN = "waiting for the deadman"
+RELEASE_DEADMAN_FIRST = "release the deadman first"
+DEADMAN_RELEASED = "deadman released"
+DEADMAN_STALE = "deadman stale"
+TARGET_STALE = "target stale"
+TARGET_INVALID = "target invalid"
+FEEDBACK_STALE = "feedback stale"
+FEEDBACK_INVALID = "feedback invalid"
+
+
+class GateState(str, Enum):
+    DISARMED = "disarmed"
+    HOLDING = "holding"
+    CATCHING_UP = "catching up"
+    FOLLOWING = "following"
+    STOPPED = "stopped"
+
+
+@dataclass(frozen=True)
+class GateOutput:
+    command: tuple[float, ...] | None
+    state: GateState
+    reason: str
+
+
+class Gate:
+    def __init__(
+        self, config: "ArmConfig", *, timeout_s: float = 0.2, follow_tolerance: float = 0.02
+    ) -> None:
+        self._joints = len(config.joint_names)
+        if len(config.lower) != self._joints:
+            raise ValueError(
+                f"config has {self._joints} joint names but {len(config.lower)} limits"
+            )
+        self._limiter = JointLimiter(config.lower, config.upper, config.max_speed, config.max_accel)
+        self._timeout_s = float(timeout_s)
+        self._follow_tolerance = float(follow_tolerance)
+
+        self._armed = False
+        self._stopped = False  # the stop latch: survives disarm, cleared only while disarmed
+        self._stop_reason = NO_REASON
+        self._engaged = False
+        self._engaged_since_arming = False
+        self._needs_release = True
+        self._last_command: tuple[float, ...] | None = None
+        self._last_tick: float | None = None
+
+        self._measured: tuple[float, ...] | None = None
+        self._measured_at: float | None = None
+        self._target: tuple[float, ...] | None = None
+        self._target_at: float | None = None
+        self._invalid_target_at: float | None = None  # set while the newest target was invalid
+        self._deadman_pressed = False
+        self._deadman_at: float | None = None
+
+    def arm(self, now: float) -> bool:
+        if self._stopped or not self._fresh(self._measured_at, now):
+            return False
+        if self._armed:
+            return True
+        self._armed = True
+        self._engaged = False
+        self._engaged_since_arming = False
+        self._needs_release = True
+        self._last_command = None
+        return True
+
+    def disarm(self) -> None:
+        self._armed = False
+        self._engaged = False
+        self._last_command = None
+
+    def stop(self, reason: str) -> None:
+        self._stopped = True
+        self._stop_reason = reason
+        self._engaged = False
+
+    def clear(self) -> bool:
+        if self._armed:
+            return False
+        self._stopped = False
+        self._stop_reason = NO_REASON
+        return True
+
+    def on_target(self, positions: Sequence[float], now: float) -> None:
+        values = self._valid(positions)
+        if values is None:
+            self._invalid_target_at = now  # ignored: the last valid target stands and ages
+            return
+        self._target = values
+        self._target_at = now
+        self._invalid_target_at = None
+
+    def on_measured(self, positions: Sequence[float], now: float) -> None:
+        values = self._valid(positions)
+        if values is None:
+            self._measured = None
+            self._measured_at = None
+            if self._armed and not self._stopped:
+                self.stop(FEEDBACK_INVALID)
+            return
+        self._measured = values
+        self._measured_at = now
+
+    def on_deadman(self, pressed: bool, now: float) -> None:
+        self._deadman_pressed = bool(pressed)
+        self._deadman_at = now
+        if not pressed:
+            self._needs_release = False
+
+    def tick(self, now: float) -> GateOutput:
+        previous_tick, self._last_tick = self._last_tick, now
+        if not self._armed:
+            if self._stopped:
+                return GateOutput(None, GateState.STOPPED, self._stop_reason)
+            return GateOutput(None, GateState.DISARMED, NO_REASON)
+        if not self._stopped and not self._fresh(self._measured_at, now):
+            self.stop(FEEDBACK_STALE)
+        if self._stopped:
+            return GateOutput(self._last_command, GateState.STOPPED, self._stop_reason)
+
+        deadman_fresh = self._fresh(self._deadman_at, now)
+        target_fresh = self._fresh(self._target_at, now)
+        if not (deadman_fresh and target_fresh):
+            self._needs_release = True
+        pressed = deadman_fresh and self._deadman_pressed
+        if not (pressed and target_fresh and not self._needs_release):
+            self._engaged = False
+            reason = self._hold_reason(now, deadman_fresh, target_fresh)
+            return GateOutput(self._last_command, GateState.HOLDING, reason)
+
+        if self._engaged:
+            command = self._limiter.step(self._target, now - previous_tick)
+        else:
+            self._limiter.reset(self._measured)
+            command = self._limiter.command
+            self._engaged = True
+            self._engaged_since_arming = True
+        self._last_command = command
+        following = all(
+            abs(want - sent) <= self._follow_tolerance for want, sent in zip(self._target, command)
+        )
+        state = GateState.FOLLOWING if following else GateState.CATCHING_UP
+        return GateOutput(command, state, NO_REASON)
+
+    def _hold_reason(self, now: float, deadman_fresh: bool, target_fresh: bool) -> str:
+        """The most specific reason the armed gate is not following."""
+        if self._fresh(self._invalid_target_at, now):
+            return TARGET_INVALID
+        if not deadman_fresh:
+            return DEADMAN_STALE
+        if not target_fresh:
+            return TARGET_STALE
+        if self._deadman_pressed:
+            return RELEASE_DEADMAN_FIRST
+        return DEADMAN_RELEASED if self._engaged_since_arming else WAITING_FOR_DEADMAN
+
+    def _fresh(self, received_at: float | None, now: float) -> bool:
+        return received_at is not None and now - received_at <= self._timeout_s
+
+    def _valid(self, positions: Sequence[float]) -> tuple[float, ...] | None:
+        """The positions as floats, or None if the count is wrong or a value is not finite."""
+        try:
+            values = tuple(float(x) for x in positions)
+        except (TypeError, ValueError):
+            return None
+        if len(values) != self._joints or not all(math.isfinite(x) for x in values):
+            return None
+        return values
