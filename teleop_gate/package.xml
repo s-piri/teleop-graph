@@ -1,0 +1,12 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>teleop_gate</name>
+  <version>0.1.0</version>
+  <description>Safety gate and joint limiter for the teleoperation graph.</description>
+  <maintainer email="teleop@example.com">teleop</maintainer>
+  <license>Apache-2.0</license>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
