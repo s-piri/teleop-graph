@@ -17,12 +17,11 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import Enum
-from typing import TYPE_CHECKING
+
+from teleop_contract.arm_config import ArmConfig, match_positions
+from teleop_contract.names import ARM_SERVICE, CLEAR_SERVICE, DISARM_SERVICE, MEASURED_TOPIC
 
 from teleop_gate.limiter import JointLimiter
-
-if TYPE_CHECKING:
-    from teleop_contract.arm_config import ArmConfig
 
 NO_REASON = ""
 WAITING_FOR_DEADMAN = "waiting for the deadman"
@@ -33,7 +32,24 @@ TARGET_STALE = "target stale"
 TARGET_INVALID = "target invalid"
 FEEDBACK_STALE = "feedback stale"
 FEEDBACK_INVALID = "feedback invalid"
+GATE_TICK_LATE = "gate tick late"
 WAITING_FOR_THE_ARM = "waiting for the arm: {joints}"
+
+# Why arm() or clear() was refused, said to the operator: what is happening, what to do.
+NO_MEASUREMENT_YET = (
+    f"no measurement has arrived on {MEASURED_TOPIC}; check that the arm driver is running"
+    " and publishing there"
+)
+MEASUREMENT_TOO_OLD = (
+    f"the newest measurement on {MEASURED_TOPIC} is {{age:.2f}} s old, past the {{limit:g}} s"
+    " limit; check that the arm driver is still publishing"
+)
+MEASUREMENT_REJECTED = f"the newest measurement on {MEASURED_TOPIC} was rejected: {{problem}}"
+STOPPED_UNTIL_CLEARED = (
+    f"the gate is stopped ({{reason}}); call {DISARM_SERVICE}, then {CLEAR_SERVICE}, then"
+    f" {ARM_SERVICE} again"
+)
+DISARM_BEFORE_CLEAR = f"the gate is armed; call {DISARM_SERVICE} first, then {CLEAR_SERVICE}"
 
 
 class GateState(str, Enum):
@@ -50,11 +66,15 @@ class GateOutput:
     state: GateState
     reason: str
 
+    def describe(self) -> str:
+        """The state and its reason as one line, such as ``holding: deadman released``."""
+        return f"{self.state.value}: {self.reason}" if self.reason else self.state.value
+
 
 class Gate:
     def __init__(
         self,
-        config: "ArmConfig",
+        config: ArmConfig,
         *,
         timeout_s: float = 0.2,
         follow_tolerance: float = 0.02,
@@ -84,6 +104,7 @@ class Gate:
 
         self._measured: tuple[float, ...] | None = None
         self._measured_at: float | None = None
+        self._measured_problem = ""  # why the newest measurement was rejected, if it was
         self._target: tuple[float, ...] | None = None
         self._target_at: float | None = None
         self._invalid_target_at: float | None = None  # set while the newest target was invalid
@@ -91,7 +112,7 @@ class Gate:
         self._deadman_at: float | None = None
 
     def arm(self, now: float) -> bool:
-        if self._stopped or not self._fresh(self._measured_at, now):
+        if self.arm_refusal(now):
             return False
         if self._armed:
             return True
@@ -102,14 +123,28 @@ class Gate:
         self._last_command = None
         return True
 
+    def arm_refusal(self, now: float) -> str:
+        """Why ``arm(now)`` is refused, as a sentence for the operator; "" if it is not."""
+        if self._stopped:
+            return STOPPED_UNTIL_CLEARED.format(reason=self._stop_reason)
+        if self._measured_problem:
+            return MEASUREMENT_REJECTED.format(problem=self._measured_problem)
+        if self._measured_at is None:
+            return NO_MEASUREMENT_YET
+        if not self._fresh(self._measured_at, now):
+            return MEASUREMENT_TOO_OLD.format(age=now - self._measured_at, limit=self._timeout_s)
+        return ""
+
     def disarm(self) -> None:
         self._armed = False
         self._engaged = False
         self._last_command = None
 
     def stop(self, reason: str) -> None:
+        """Latch a stop. While latched, a later stop keeps the first reason."""
+        if not self._stopped:
+            self._stop_reason = reason
         self._stopped = True
-        self._stop_reason = reason
         self._engaged = False
 
     def clear(self) -> bool:
@@ -119,25 +154,41 @@ class Gate:
         self._stop_reason = NO_REASON
         return True
 
-    def on_target(self, positions: Sequence[float], now: float) -> None:
-        values = self._valid(positions)
+    def on_target(
+        self, positions: Sequence[float], now: float, names: Sequence[str] | None = None
+    ) -> str:
+        """Take a target; with ``names`` its positions are matched to the arm's joints by name.
+
+        Returns why the target was rejected, or "" if it was taken.
+        """
+        values, problem = self._read(positions, names)
         if values is None:
             self._invalid_target_at = now  # ignored: the last valid target stands and ages
-            return
+            return problem
         self._target = values
         self._target_at = now
         self._invalid_target_at = None
+        return ""
 
-    def on_measured(self, positions: Sequence[float], now: float) -> None:
-        values = self._valid(positions)
+    def on_measured(
+        self, positions: Sequence[float], now: float, names: Sequence[str] | None = None
+    ) -> str:
+        """Take a measurement; with ``names`` its positions are matched by name.
+
+        Returns why the measurement was rejected, or "" if it was taken. A rejected
+        measurement stops an armed gate.
+        """
+        values, problem = self._read(positions, names)
+        self._measured_problem = problem
         if values is None:
             self._measured = None
             self._measured_at = None
             if self._armed and not self._stopped:
                 self.stop(FEEDBACK_INVALID)
-            return
+            return problem
         self._measured = values
         self._measured_at = now
+        return ""
 
     def on_deadman(self, pressed: bool, now: float) -> None:
         self._deadman_pressed = bool(pressed)
@@ -152,7 +203,9 @@ class Gate:
                 return GateOutput(None, GateState.STOPPED, self._stop_reason)
             return GateOutput(None, GateState.DISARMED, NO_REASON)
         if not self._stopped and not self._fresh(self._measured_at, now):
-            self.stop(FEEDBACK_STALE)
+            # If the gate itself was not ticked for that long, the pause was its own.
+            late = previous_tick is not None and now - previous_tick > self._timeout_s
+            self.stop(GATE_TICK_LATE if late else FEEDBACK_STALE)
         if self._stopped:
             return GateOutput(self._last_command, GateState.STOPPED, self._stop_reason)
 
@@ -218,12 +271,24 @@ class Gate:
     def _fresh(self, received_at: float | None, now: float) -> bool:
         return received_at is not None and now - received_at <= self._timeout_s
 
-    def _valid(self, positions: Sequence[float]) -> tuple[float, ...] | None:
-        """The positions as floats, or None if the count is wrong or a value is not finite."""
+    def _read(
+        self, positions: Sequence[float], names: Sequence[str] | None
+    ) -> tuple[tuple[float, ...] | None, str]:
+        """The positions as floats in the arm's joint order, or None and why not.
+
+        Without ``names`` the positions are taken to be in the arm's joint order already.
+        """
+        if names is not None:
+            positions, problem = match_positions(names, positions, self._joint_names)
+            if positions is None:
+                return None, problem
         try:
             values = tuple(float(x) for x in positions)
         except (TypeError, ValueError):
-            return None
-        if len(values) != self._joints or not all(math.isfinite(x) for x in values):
-            return None
-        return values
+            return None, "its positions are not numbers"
+        if len(values) != self._joints:
+            return None, f"it has {len(values)} positions for {self._joints} joints"
+        for name, value in zip(self._joint_names, values):
+            if not math.isfinite(value):
+                return None, f"{name} is not finite ({value})"
+        return values, ""

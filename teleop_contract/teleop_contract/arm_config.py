@@ -1,6 +1,7 @@
 """Per-arm configuration and matching joint values by name. Imports no ROS."""
 
 import math
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib import resources
@@ -79,6 +80,27 @@ def load_arm_config(path: str | Path) -> ArmConfig:
     return ArmConfig(name=name, joint_names=tuple(names), max_lead=max_lead, **vectors)
 
 
+def match_positions(
+    names: Sequence[str], positions: Sequence[float], wanted: Sequence[str]
+) -> tuple[tuple[float, ...] | None, str]:
+    """Positions in the order of ``wanted``, matched by name, and why not if they cannot be.
+
+    Returns ``(positions, "")``, or ``(None, problem)`` when the message is unusable:
+    lengths differ, a name repeats, or a wanted joint is absent. The problem is a short
+    sentence about the message, such as ``"it lacks joint7"``. Extra names are ignored.
+    """
+    if len(names) != len(positions):
+        return None, f"it has {len(positions)} positions for {len(names)} names"
+    repeated = [name for name, count in Counter(names).items() if count > 1]
+    if repeated:
+        return None, f"it names {repeated[0]} more than once"
+    by_name = dict(zip(names, positions))
+    missing = [joint for joint in wanted if joint not in by_name]
+    if missing:
+        return None, f"it lacks {', '.join(missing)}"
+    return tuple(by_name[joint] for joint in wanted), ""
+
+
 def order_positions(
     names: Sequence[str], positions: Sequence[float], wanted: Sequence[str]
 ) -> tuple[float, ...] | None:
@@ -87,9 +109,4 @@ def order_positions(
     Returns None if the message is unusable: lengths differ, a name repeats, or a
     wanted joint is absent. Extra names are ignored.
     """
-    if len(names) != len(positions) or len(set(names)) != len(names):
-        return None
-    by_name = dict(zip(names, positions))
-    if any(joint not in by_name for joint in wanted):
-        return None
-    return tuple(by_name[joint] for joint in wanted)
+    return match_positions(names, positions, wanted)[0]

@@ -2,12 +2,21 @@ import math
 
 import pytest
 import yaml
-from teleop_contract.arm_config import load_arm_config, order_positions, packaged_config_path
+from teleop_contract.arm_config import (
+    load_arm_config,
+    match_positions,
+    order_positions,
+    packaged_config_path,
+)
 from teleop_contract.names import (
+    ARM_SERVICE,
+    CLEAR_SERVICE,
     COMMAND_TOPIC,
     DEADMAN_TOPIC,
+    DISARM_SERVICE,
     GATE_STATE_TOPIC,
     MEASURED_TOPIC,
+    STOP_SERVICE,
     TARGET_TOPIC,
 )
 
@@ -20,6 +29,13 @@ def test_topic_names():
     assert COMMAND_TOPIC == "gate/joint_command"
     assert GATE_STATE_TOPIC == "gate/state"
     assert MEASURED_TOPIC == "feedback/joint_states"
+
+
+def test_service_names():
+    assert ARM_SERVICE == "gate/arm"
+    assert DISARM_SERVICE == "gate/disarm"
+    assert STOP_SERVICE == "gate/stop"
+    assert CLEAR_SERVICE == "gate/clear"
 
 
 def test_nero_config_matches_the_urdf():
@@ -114,3 +130,19 @@ def test_order_positions_refuses_a_missing_joint():
 def test_order_positions_refuses_mismatched_lengths_and_duplicates():
     assert order_positions(["a", "b"], [1.0], ["a", "b"]) is None
     assert order_positions(["a", "a"], [1.0, 2.0], ["a"]) is None
+
+
+def test_match_positions_orders_by_name_with_no_problem():
+    assert match_positions(["b", "x", "a"], [2.0, 9.0, 1.0], ["a", "b"]) == ((1.0, 2.0), "")
+
+
+@pytest.mark.parametrize(
+    "names, positions, problem",
+    [
+        (["joint1", "joint2"], [1.0], "it has 1 positions for 2 names"),
+        (["joint1", "joint1", "joint2"], [1.0, 2.0, 3.0], "it names joint1 more than once"),
+        (["joint1"], [1.0], "it lacks joint2, joint3"),
+    ],
+)
+def test_match_positions_says_why_a_message_cannot_be_matched(names, positions, problem):
+    assert match_positions(names, positions, ["joint1", "joint2", "joint3"]) == (None, problem)

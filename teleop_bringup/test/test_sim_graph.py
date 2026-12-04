@@ -15,10 +15,14 @@ from functools import partial
 import pytest
 from teleop_contract.arm_config import load_arm_config, order_positions, packaged_config_path
 from teleop_contract.names import (
+    ARM_SERVICE,
+    CLEAR_SERVICE,
     COMMAND_TOPIC,
     DEADMAN_TOPIC,
+    DISARM_SERVICE,
     GATE_STATE_TOPIC,
     MEASURED_TOPIC,
+    STOP_SERVICE,
     TARGET_TOPIC,
 )
 
@@ -36,6 +40,7 @@ from std_msgs.msg import Bool
 from std_srvs.srv import Trigger
 from teleop_fakes.fake_arm_node import FakeArmNode
 from teleop_fakes.fake_leader_node import FakeLeaderNode
+from teleop_gate.gate import DISARM_BEFORE_CLEAR, MEASUREMENT_REJECTED
 from teleop_gate.node import GateNode
 
 NAMESPACE = "nero"
@@ -69,8 +74,8 @@ class Probe(Node):
         self._feedback_out = self.create_publisher(JointState, MEASURED_TOPIC, 1)
         self.create_timer(0.01, self._publish_feedback)
         self._triggers = {
-            name: self.create_client(Trigger, f"gate/{name}")
-            for name in ("arm", "disarm", "stop", "clear")
+            name: self.create_client(Trigger, name)
+            for name in (ARM_SERVICE, DISARM_SERVICE, STOP_SERVICE, CLEAR_SERVICE)
         }
 
     def _record(self, topic: str, message) -> None:
@@ -94,11 +99,11 @@ class Probe(Node):
 
     def call(self, service: str, timeout_s: float = 2.0) -> Trigger.Response:
         client = self._triggers[service]
-        assert client.wait_for_service(timeout_sec=timeout_s), f"gate/{service} is not offered"
+        assert client.wait_for_service(timeout_sec=timeout_s), f"{service} is not offered"
         future = client.call_async(Trigger.Request())
         deadline = time.monotonic() + timeout_s
         while not future.done():
-            assert time.monotonic() < deadline, f"gate/{service} did not answer"
+            assert time.monotonic() < deadline, f"{service} did not answer"
             time.sleep(0.005)
         return future.result()
 
@@ -231,7 +236,7 @@ def test_nothing_is_commanded_before_arming(start_graph):
 def test_the_arm_follows_a_scripted_step_within_the_speed_limit(start_graph):
     graph = start_graph(STEP)
     graph.wait_until(0.5)
-    assert graph.probe.call("arm").success
+    assert graph.probe.call(ARM_SERVICE).success
     graph.wait_until(6.0)
 
     joint1 = [(stamp_s(m), positions(m)[0]) for _, m in graph.heard(MEASURED_TOPIC)]
@@ -243,7 +248,7 @@ def test_the_arm_follows_a_scripted_step_within_the_speed_limit(start_graph):
 def test_releasing_the_deadman_holds(start_graph):
     graph = start_graph({**STEP, "release_at_s": 3.0})
     graph.wait_until(0.5)
-    assert graph.probe.call("arm").success
+    assert graph.probe.call(ARM_SERVICE).success
     graph.wait_until(5.0)
 
     held = [positions(m)[0] for at, m in graph.heard(COMMAND_TOPIC) if at > 3.3]
@@ -259,7 +264,7 @@ def test_reordered_joint_names_are_matched_by_name(start_graph):
     graph = start_graph({"kind": "hold"}, fake_arm=False)
     graph.probe.feedback = (NAMES[::-1], measured[::-1])
     graph.wait_until(0.5)
-    assert graph.probe.call("arm").success
+    assert graph.probe.call(ARM_SERVICE).success
     graph.wait_until(1.5)  # the leader presses the deadman at 1.0 s
 
     commands = graph.heard(COMMAND_TOPIC)
@@ -273,7 +278,7 @@ def test_a_missing_joint_in_feedback_stops_the_gate(start_graph):
     graph = start_graph({"kind": "hold"}, fake_arm=False)
     graph.probe.feedback = (NAMES, (0.0,) * len(NAMES))
     graph.wait_until(0.5)
-    assert graph.probe.call("arm").success
+    assert graph.probe.call(ARM_SERVICE).success
     graph.wait_until(0.8)
     assert latest_state(graph).message == "holding"  # armed, waiting for the deadman
 
@@ -287,3 +292,46 @@ def test_a_missing_joint_in_feedback_stops_the_gate(start_graph):
         "feedback invalid",
         DiagnosticStatus.ERROR,
     )
+
+
+def test_a_refused_arm_says_why(start_graph):
+    graph = start_graph({"kind": "hold"}, fake_arm=False)
+    without_joint7 = tuple(name for name in NAMES if name != "joint7")
+    graph.probe.feedback = (without_joint7, (0.0,) * len(without_joint7))
+    graph.wait_until(0.5)
+
+    answer = graph.probe.call(ARM_SERVICE)
+    assert not answer.success
+    assert answer.message == MEASUREMENT_REJECTED.format(problem="it lacks joint7")
+
+
+def test_the_operator_services_stop_disarm_and_clear(start_graph):
+    graph = start_graph(STEP)  # the deadman is pressed at 1.0 s and the step comes at 2.0 s
+    graph.wait_until(0.5)
+    assert graph.probe.call(ARM_SERVICE).success
+    graph.wait_until(2.5)
+    assert latest_state(graph).message in ("catching up", "following")
+
+    answer = graph.probe.call(STOP_SERVICE)
+    stopped_at = time.monotonic() - graph.started_at
+    assert (answer.success, answer.message) == (True, "stopped: operator stop")
+    graph.wait_until(stopped_at + 1.0)
+    status = latest_state(graph)
+    assert (status.message, reason(status), status.level) == (
+        "stopped",
+        "operator stop",
+        DiagnosticStatus.ERROR,
+    )
+    held = [positions(m) for at, m in graph.heard(COMMAND_TOPIC) if at > stopped_at + 0.1]
+    assert len(held) > 100  # the stopped gate goes on sending the same command every tick
+    assert len(set(held)) == 1
+
+    answer = graph.probe.call(CLEAR_SERVICE)
+    assert (answer.success, answer.message) == (False, DISARM_BEFORE_CLEAR)
+    answer = graph.probe.call(DISARM_SERVICE)
+    assert (answer.success, answer.message) == (True, "stopped: operator stop")
+    answer = graph.probe.call(CLEAR_SERVICE)
+    assert (answer.success, answer.message) == (True, "disarmed")
+    graph.wait_until(stopped_at + 1.5)
+    status = latest_state(graph)
+    assert (status.message, reason(status), status.level) == ("disarmed", "", DiagnosticStatus.OK)

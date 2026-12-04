@@ -10,8 +10,13 @@ from teleop_gate.gate import (
     DEADMAN_STALE,
     FEEDBACK_INVALID,
     FEEDBACK_STALE,
+    GATE_TICK_LATE,
+    MEASUREMENT_REJECTED,
+    MEASUREMENT_TOO_OLD,
+    NO_MEASUREMENT_YET,
     NO_REASON,
     RELEASE_DEADMAN_FIRST,
+    STOPPED_UNTIL_CLEARED,
     TARGET_INVALID,
     TARGET_STALE,
     WAITING_FOR_DEADMAN,
@@ -530,6 +535,112 @@ def test_a_target_beyond_a_joint_limit_is_not_blamed_on_the_arm(gate):
     engage(gate, 0.0, arm.positions, (5.0, 0.0))  # more than max_lead beyond the 1.0 limit
     outputs = drive(gate, arm, (5.0, 0.0), 3.0, DT)
     assert outputs[-1] == GateOutput((1.0, 0.0), GateState.CATCHING_UP, NO_REASON)
+
+
+def test_arming_with_no_measurement_ever_says_which_topic_to_check(gate):
+    assert not gate.arm(0.0)
+    assert gate.arm_refusal(0.0) == NO_MEASUREMENT_YET
+    assert "feedback/joint_states" in NO_MEASUREMENT_YET
+    assert "arm driver" in NO_MEASUREMENT_YET
+
+
+def test_arming_with_an_old_measurement_gives_its_age(gate):
+    gate.on_measured((0.0, 0.0), 0.0)
+    assert not gate.arm(0.31)
+    assert gate.arm_refusal(0.31) == MEASUREMENT_TOO_OLD.format(age=0.31, limit=TIMEOUT)
+    assert "0.31 s old" in gate.arm_refusal(0.31)
+
+
+@pytest.mark.parametrize(
+    ("positions", "names", "problem"),
+    [
+        ((0.0,), ("joint1",), "it lacks joint2"),
+        ((0.0,), ("joint1", "joint2"), "it has 1 positions for 2 names"),
+        ((0.0, 0.0), ("joint1", "joint1"), "it names joint1 more than once"),
+        ((math.nan, 0.0), ("joint1", "joint2"), "joint1 is not finite (nan)"),
+        ((0.0, math.inf), None, "joint2 is not finite (inf)"),
+        ((0.0, 0.0, 0.0), None, "it has 3 positions for 2 joints"),
+    ],
+)
+def test_arming_after_a_rejected_measurement_says_why_it_was_rejected(
+    gate, positions, names, problem
+):
+    gate.on_measured((0.0, 0.0), 0.0)  # a good one first: only the newest counts
+    assert gate.on_measured(positions, DT, names=names) == problem
+    assert not gate.arm(DT)
+    assert gate.arm_refusal(DT) == MEASUREMENT_REJECTED.format(problem=problem)
+    assert gate.on_measured((0.0, 0.0), 2 * DT, names=("joint2", "joint1")) == ""
+    assert gate.arm_refusal(2 * DT) == ""
+    assert gate.arm(2 * DT)
+
+
+def test_arming_while_stopped_gives_the_reason_and_says_to_disarm_then_clear(gate):
+    gate.on_measured((0.0, 0.0), 0.0)
+    gate.stop(FEEDBACK_STALE)
+    assert not gate.arm(0.0)
+    refusal = gate.arm_refusal(0.0)
+    assert refusal == STOPPED_UNTIL_CLEARED.format(reason=FEEDBACK_STALE)
+    assert FEEDBACK_STALE in refusal
+    assert refusal.index("gate/disarm") < refusal.index("gate/clear")
+
+
+def test_messages_matched_by_name_are_accepted_in_any_order(gate):
+    assert gate.on_measured((-0.2, 9.0, 0.1), 0.0, names=("joint2", "extra", "joint1")) == ""
+    assert gate.arm(0.0)
+    gate.on_deadman(False, 0.0)
+    gate.on_deadman(True, 0.0)
+    assert gate.on_target((0.5, -0.4), 0.0, names=("joint2", "joint1")) == ""
+    assert gate.tick(0.0) == GateOutput((0.1, -0.2), GateState.CATCHING_UP, NO_REASON)
+    gate.on_measured((-0.2, 0.1), DT, names=("joint2", "joint1"))
+    gate.on_deadman(True, DT)
+    gate.on_target((0.5, -0.4), DT, names=("joint2", "joint1"))
+    command = gate.tick(DT).command
+    assert command[0] < 0.1 and command[1] > -0.2  # toward joint1 -0.4, joint2 0.5
+
+
+def test_a_target_rejected_by_name_is_ignored_and_says_why(gate):
+    arm = LaggingArm((0.0, 0.0))
+    engage(gate, 0.0, arm.positions, GOAL)
+    held = drive(gate, arm, GOAL, 0.3, DT)[-1].command
+    start = DT + 0.3
+    outputs = []
+    for k in range(round(0.25 / DT)):
+        now = start + k * DT
+        gate.on_measured(arm.positions, now)
+        gate.on_deadman(True, now)
+        assert gate.on_target((0.5,), now, names=("joint1",)) == "it lacks joint2"
+        outputs.append(gate.tick(now))
+    before, after = split_at_timeout(outputs, start, 0.3)
+    assert all(o.state in ENGAGED for o in before)  # still following the last valid target
+    assert before[0].command != held
+    assert all(o == GateOutput(after[0].command, GateState.HOLDING, TARGET_INVALID) for o in after)
+
+
+def test_a_late_gate_tick_is_named_as_such_not_as_stale_feedback(gate):
+    arm = LaggingArm((0.0, 0.0))
+    engage(gate, 0.0, arm.positions, GOAL)
+    held = drive(gate, arm, GOAL, 0.5, DT)[-1].command  # last tick and measurement at 0.5 s
+    late = 0.5 + 0.3  # the gate's process paused: no tick and no callback for 0.3 s
+    assert gate.tick(late) == GateOutput(held, GateState.STOPPED, GATE_TICK_LATE)
+
+
+def test_a_stop_keeps_its_first_reason_while_latched(gate):
+    engage(gate, 0.0, (0.1, -0.1), (0.1, -0.1))
+    gate.stop(FEEDBACK_STALE)
+    gate.stop("operator stop")
+    gate.on_measured((0.1, -0.1), DT)
+    assert gate.tick(DT) == GateOutput((0.1, -0.1), GateState.STOPPED, FEEDBACK_STALE)
+    gate.disarm()
+    assert gate.clear()
+    gate.stop("operator stop")  # a new stop after clearing has its own reason
+    assert gate.tick(2 * DT) == GateOutput(None, GateState.STOPPED, "operator stop")
+
+
+def test_an_output_describes_itself_in_one_line():
+    assert GateOutput(None, GateState.HOLDING, DEADMAN_RELEASED).describe() == (
+        "holding: deadman released"
+    )
+    assert GateOutput(None, GateState.DISARMED, NO_REASON).describe() == "disarmed"
 
 
 @pytest.mark.parametrize(
