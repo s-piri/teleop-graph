@@ -66,7 +66,7 @@ class Probe(Node):
         for topic, message_type in TOPICS.items():
             self.create_subscription(message_type, topic, partial(self._record, topic), 1000)
         self.feedback: tuple | None = None
-        self._feedback_out = self.create_publisher(JointState, MEASURED_TOPIC, 10)
+        self._feedback_out = self.create_publisher(JointState, MEASURED_TOPIC, 1)
         self.create_timer(0.01, self._publish_feedback)
         self._triggers = {
             name: self.create_client(Trigger, f"gate/{name}")

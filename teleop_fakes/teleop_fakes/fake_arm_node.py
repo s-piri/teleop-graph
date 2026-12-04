@@ -32,7 +32,7 @@ class FakeArmNode(Node):
         self._stepped_at = time.monotonic()
 
         self.create_subscription(JointState, COMMAND_TOPIC, self._on_command, 1)
-        self._measured_out = self.create_publisher(JointState, MEASURED_TOPIC, 10)
+        self._measured_out = self.create_publisher(JointState, MEASURED_TOPIC, 1)
         self.create_timer(1.0 / rate_hz, self._on_tick)
 
     def _on_command(self, message: JointState) -> None:
