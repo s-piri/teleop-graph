@@ -168,13 +168,15 @@ class Gate:
         return GateOutput(command, state, NO_REASON)
 
     def _hold_reason(self, now: float, deadman_fresh: bool, target_fresh: bool) -> str:
-        """The most specific reason the armed gate is not following."""
-        if self._fresh(self._invalid_target_at, now):
-            return TARGET_INVALID
+        """What is actually blocking the armed gate from following, most specific first.
+
+        A bad target is named only when it is why no valid target is fresh; while a valid
+        target is still fresh the bad one is ignored and the deadman's reason is reported.
+        """
         if not deadman_fresh:
             return DEADMAN_STALE
         if not target_fresh:
-            return TARGET_STALE
+            return TARGET_INVALID if self._fresh(self._invalid_target_at, now) else TARGET_STALE
         if self._deadman_pressed:
             return RELEASE_DEADMAN_FIRST
         return DEADMAN_RELEASED if self._engaged_since_arming else WAITING_FOR_DEADMAN

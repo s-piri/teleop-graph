@@ -317,6 +317,55 @@ def test_nan_target_is_ignored(cfg, bad):
 
 
 @pytest.mark.parametrize(
+    ("engaged_before", "pressed", "reason"),
+    [
+        (True, False, DEADMAN_RELEASED),
+        (False, False, WAITING_FOR_DEADMAN),
+        (False, True, RELEASE_DEADMAN_FIRST),  # held since before arming
+    ],
+)
+def test_an_ignored_bad_target_does_not_hide_the_deadman_reason(
+    gate, engaged_before, pressed, reason
+):
+    arm = LaggingArm((0.0, 0.0))
+    held = None
+    if engaged_before:
+        engage(gate, 0.0, arm.positions, GOAL)
+        held = drive(gate, arm, GOAL, 0.3, DT)[-1].command
+    else:
+        gate.on_deadman(pressed, 0.0)
+        gate.on_measured(arm.positions, 0.0)
+        assert gate.arm(0.0)
+    t = DT + 0.3
+    gate.on_measured(arm.positions, t)
+    gate.on_target(GOAL, t)  # a fresh valid target: the target is not what blocks
+    gate.on_target((math.nan, 0.1), t)  # the newest target is bad, and ignored
+    gate.on_deadman(pressed, t)
+    assert gate.tick(t) == GateOutput(held, GateState.HOLDING, reason)
+
+
+@pytest.mark.parametrize("valid_target_too", [True, False])
+def test_a_stale_deadman_is_reported_before_a_bad_target(gate, valid_target_too):
+    arm = LaggingArm((0.0, 0.0))
+    engage(gate, 0.0, arm.positions, GOAL)
+    drive(gate, arm, GOAL, 0.5, DT)  # last deadman message at 0.5 s
+    start = DT + 0.5
+    outputs = []
+    for k in range(round(0.25 / DT)):
+        now = start + k * DT
+        gate.on_measured(arm.positions, now)
+        if valid_target_too:
+            gate.on_target(GOAL, now)
+        gate.on_target((math.nan, 0.1), now)
+        out = gate.tick(now)
+        arm.step(out.command, DT)
+        outputs.append(out)
+    _, after = split_at_timeout(outputs, start, 0.5)
+    held = after[0].command
+    assert all(o == GateOutput(held, GateState.HOLDING, DEADMAN_STALE) for o in after)
+
+
+@pytest.mark.parametrize(
     "bad", [(math.nan, 0.0), (0.0, math.inf), (0.0, -math.inf), (0.0,), (0.0, 0.0, 0.0), ()]
 )
 def test_nan_or_short_measurement_stops_the_gate(gate, bad):
