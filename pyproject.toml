@@ -1,0 +1,14 @@
+[tool.pytest.ini_options]
+addopts = "--import-mode=importlib"
+consider_namespace_packages = true
+testpaths = ["teleop_contract/test", "teleop_fakes/test", "teleop_gate/test", "teleop_analysis/test", "teleop_bringup/test"]
+pythonpath = ["teleop_contract", "teleop_fakes", "teleop_gate", "teleop_analysis"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+extend-exclude = ["docs"]
+
+[tool.ruff.lint]
+# Bad config values are ValueErrors by contract, whatever their type.
+extend-ignore = ["TRY004"]

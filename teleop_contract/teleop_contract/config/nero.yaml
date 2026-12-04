@@ -1,0 +1,10 @@
+# Joint limits are copied from agx_arm_urdf/nero/urdf/nero_description.urdf.
+# Arm joints are radians; the gripper is the last entry, jaw opening in metres.
+# max_speed and max_accel are deliberately low starting values, to be raised
+# only at the bench.
+name: nero
+joint_names: [joint1, joint2, joint3, joint4, joint5, joint6, joint7, gripper]
+lower: [-2.70526, -1.74, -2.75, -1.01, -2.75, -0.7330383, -1.5707963, 0.0]
+upper: [2.70526, 1.74, 2.75, 2.14, 2.75, 0.8726646, 1.5707963, 0.1]
+max_speed: [0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.05]
+max_accel: [1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 0.25]

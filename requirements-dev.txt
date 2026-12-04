@@ -1,0 +1,6 @@
+pytest
+ruff
+numpy
+matplotlib
+pyyaml
+rosbags

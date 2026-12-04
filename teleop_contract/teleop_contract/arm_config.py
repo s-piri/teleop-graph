@@ -1,0 +1,87 @@
+"""Per-arm configuration and matching joint values by name. Imports no ROS."""
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+from importlib import resources
+from pathlib import Path
+
+import yaml
+
+_VECTOR_FIELDS = ("lower", "upper", "max_speed", "max_accel")
+
+
+@dataclass(frozen=True)
+class ArmConfig:
+    name: str
+    joint_names: tuple
+    lower: tuple
+    upper: tuple
+    max_speed: tuple
+    max_accel: tuple
+
+
+def packaged_config_path(arm: str) -> Path:
+    return Path(str(resources.files("teleop_contract") / "config" / f"{arm}.yaml"))
+
+
+def _vector(data: dict, field: str, count: int) -> tuple:
+    raw = data.get(field)
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(f"{field}: missing or not a list")
+    if len(raw) != count:
+        raise ValueError(f"{field}: expected {count} values, got {len(raw)}")
+    values = []
+    for item in raw:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise ValueError(f"{field}: {item!r} is not a number")
+        if not math.isfinite(item):
+            raise ValueError(f"{field}: {item!r} is not finite")
+        values.append(float(item))
+    return tuple(values)
+
+
+def load_arm_config(path: str | Path) -> ArmConfig:
+    with open(path, encoding="utf-8") as handle:
+        data = yaml.safe_load(handle)
+    if not isinstance(data, dict):
+        raise ValueError("config: expected a mapping at the top level")
+
+    name = data.get("name")
+    if not isinstance(name, str) or not name:
+        raise ValueError("name: missing or not a non-empty string")
+
+    names = data.get("joint_names")
+    if not isinstance(names, (list, tuple)) or not names:
+        raise ValueError("joint_names: missing or not a non-empty list")
+    if not all(isinstance(n, str) and n for n in names):
+        raise ValueError("joint_names: every entry must be a non-empty string")
+    if len(set(names)) != len(names):
+        raise ValueError("joint_names: names must be unique")
+    count = len(names)
+
+    vectors = {field: _vector(data, field, count) for field in _VECTOR_FIELDS}
+    for field in ("max_speed", "max_accel"):
+        if any(v <= 0.0 for v in vectors[field]):
+            raise ValueError(f"{field}: every value must be positive")
+    for low, high in zip(vectors["lower"], vectors["upper"]):
+        if not low < high:
+            raise ValueError("lower: every lower limit must be below its upper limit")
+
+    return ArmConfig(name=name, joint_names=tuple(names), **vectors)
+
+
+def order_positions(
+    names: Sequence[str], positions: Sequence[float], wanted: Sequence[str]
+) -> tuple | None:
+    """Return positions in the order of ``wanted``, matched by name.
+
+    Returns None if the message is unusable: lengths differ, a name repeats, or a
+    wanted joint is absent. Extra names are ignored.
+    """
+    if len(names) != len(positions) or len(set(names)) != len(names):
+        return None
+    by_name = dict(zip(names, positions))
+    if any(joint not in by_name for joint in wanted):
+        return None
+    return tuple(by_name[joint] for joint in wanted)

@@ -1,0 +1,10 @@
+build/
+install/
+log/
+bags/
+out/
+__pycache__/
+*.mcap
+*.db3
+.venv/
+.superpowers/
