@@ -10,12 +10,18 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+from teleop_contract.arm_config import order_positions
 
 from teleop_analysis.bag import JointSeries, read_joint_topic
 from teleop_analysis.timing import estimate_lag_s, period_stats
 from teleop_contract import names as topic_names
 
 MIN_MOTION = 0.01  # a lag is meaningless when either signal moves less than this (peak to peak)
+DID_NOT_MOVE = (
+    f"one of the two topics moved less than {MIN_MOTION} peak to peak while both were"
+    " recording, so there is no lag to measure"
+)
+PAIRS = {"target_to_command": ("target", "command"), "command_to_measured": ("command", "measured")}
 
 
 def _moves(t, x, start, stop) -> bool:
@@ -23,12 +29,30 @@ def _moves(t, x, start, stop) -> bool:
     return inside.size > 0 and float(np.ptp(inside)) >= MIN_MOTION
 
 
-def _lag_or_none(ref_t, ref_x, resp_t, resp_x):
-    """The lag, or None when either signal does not move over the time both cover."""
+def _lag_and_note(ref_t, ref_x, resp_t, resp_x) -> tuple[float | None, str | None]:
+    """The lag and no note, or None and a note saying why there is no number."""
     start, stop = max(ref_t[0], resp_t[0]), min(ref_t[-1], resp_t[-1])
-    if not (_moves(ref_t, ref_x, start, stop) and _moves(resp_t, resp_x, start, stop)):
-        return None
-    return estimate_lag_s(ref_t, ref_x, resp_t, resp_x)
+    both_move = _moves(ref_t, ref_x, start, stop) and _moves(resp_t, resp_x, start, stop)
+    # With no overlap at all nothing can be said about motion; the estimate says why.
+    if stop > start and not both_move:
+        return None, DID_NOT_MOVE
+    try:
+        return estimate_lag_s(ref_t, ref_x, resp_t, resp_x), None
+    except ValueError as err:
+        return None, str(err)
+
+
+def joint_columns(series: JointSeries, joints: tuple[str, ...]) -> dict[str, np.ndarray]:
+    """Each joint's positions in this topic, matched by name; joints it lacks are left out.
+
+    Matching uses ``order_positions``, the gate's own rule: the order may differ and extra
+    names are ignored.
+    """
+    present = tuple(joint for joint in joints if joint in series.names)
+    columns = order_positions(series.names, range(len(series.names)), present)
+    if columns is None:
+        raise ValueError(f"joint names repeat within a topic: {series.names}")
+    return {joint: series.positions[:, column] for joint, column in zip(present, columns)}
 
 
 def period_plot_x(series: dict[str, JointSeries]) -> dict[str, np.ndarray]:
@@ -49,17 +73,45 @@ def _plot_periods(series: dict[str, JointSeries], path: Path) -> None:
     plt.close(fig)
 
 
-def _plot_tracking(series: dict[str, JointSeries], index: int, joint: str, path: Path) -> None:
+def _plot_tracking(
+    series: dict[str, JointSeries], columns: dict[str, dict], joint: str, path: Path
+) -> None:
     fig, ax = plt.subplots(figsize=(9, 4))
     t0 = min(s.stamps_s[0] for s in series.values())
     for label, s in series.items():
-        ax.plot(s.stamps_s - t0, s.positions[:, index], label=label)
+        if joint in columns[label]:
+            ax.plot(s.stamps_s - t0, columns[label][joint], label=label)
     ax.set_xlabel("time (s)")
     ax.set_ylabel(joint)
     ax.legend()
     fig.tight_layout()
     fig.savefig(path, dpi=100)
     plt.close(fig)
+
+
+def _lags(
+    series: dict[str, JointSeries],
+    columns: dict[str, dict],
+    topics: dict[str, str],
+    joint: str,
+) -> dict:
+    """Both lags of one joint, each null with a ``<pair>_note`` sibling when not a number."""
+    out: dict = {}
+    for pair, (ref, resp) in PAIRS.items():
+        missing = [label for label in (ref, resp) if joint not in columns[label]]
+        if missing:
+            lag, note = None, f"{joint} is not in {topics[missing[0]]}"
+        else:
+            lag, note = _lag_and_note(
+                series[ref].stamps_s,
+                columns[ref][joint],
+                series[resp].stamps_s,
+                columns[resp][joint],
+            )
+        out[pair] = lag
+        if note is not None:
+            out[f"{pair}_note"] = note
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -78,27 +130,14 @@ def main(argv: list[str] | None = None) -> int:
     try:
         series = {label: read_joint_topic(args.bag, topic) for label, topic in topics.items()}
         joints = series["command"].names
-        for label in ("target", "measured"):
-            if series[label].names != joints:
-                raise ValueError(
-                    f"{topics[label]} has joints {series[label].names}, expected {joints}"
-                )
+        columns = {label: joint_columns(s, joints) for label, s in series.items()}
         summary = {
             "periods": {
                 label: vars(period_stats(s.stamps_s)).copy() for label, s in series.items()
             },
-            "lag_s": {},
+            # A lag that cannot be estimated is null with a note; the rest carry on.
+            "lag_s": {joint: _lags(series, columns, topics, joint) for joint in joints},
         }
-        for i, joint in enumerate(joints):
-            tgt, cmd, mea = (series[k] for k in ("target", "command", "measured"))
-            summary["lag_s"][joint] = {
-                "target_to_command": _lag_or_none(
-                    tgt.stamps_s, tgt.positions[:, i], cmd.stamps_s, cmd.positions[:, i]
-                ),
-                "command_to_measured": _lag_or_none(
-                    cmd.stamps_s, cmd.positions[:, i], mea.stamps_s, mea.positions[:, i]
-                ),
-            }
     except ValueError as err:
         print(f"teleop_analysis: {err}", file=sys.stderr)
         return 2
@@ -107,8 +146,8 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     _plot_periods(series, out / "periods.png")
-    for i, joint in enumerate(joints):
-        _plot_tracking(series, i, joint, out / f"tracking_{joint}.png")
+    for joint in joints:
+        _plot_tracking(series, columns, joint, out / f"tracking_{joint}.png")
     return 0
 
 

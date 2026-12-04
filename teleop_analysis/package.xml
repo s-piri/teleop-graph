@@ -8,6 +8,8 @@
 
   <exec_depend>teleop_contract</exec_depend>
 
+  <test_depend>teleop_gate</test_depend>
+
   <export>
     <build_type>ament_python</build_type>
   </export>
