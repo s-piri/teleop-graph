@@ -34,8 +34,9 @@ class GateNode(Node):
         super().__init__("gate", **kwargs)
         config_path = self.declare_parameter("arm_config", str(packaged_config_path("nero"))).value
         rate_hz = self.declare_parameter("rate_hz", 200.0).value
+        period_s = 1.0 / rate_hz  # the timer's period is also the limiter's piece
         self._config = load_arm_config(config_path)
-        self._gate = Gate(self._config)
+        self._gate = Gate(self._config, period_s=period_s)
         self._published_state: tuple[GateState, str] | None = None
         self._state_published_at = 0.0
 
@@ -50,7 +51,7 @@ class GateNode(Node):
         self.create_service(Trigger, "gate/disarm", self._on_disarm)
         self.create_service(Trigger, "gate/stop", self._on_stop)
         self.create_service(Trigger, "gate/clear", self._on_clear)
-        self.create_timer(1.0 / rate_hz, self._on_tick)
+        self.create_timer(period_s, self._on_tick)
 
     def _ordered(self, message: JointState) -> tuple[float, ...]:
         """The positions in the config's joint order, or () if they cannot be matched by name.

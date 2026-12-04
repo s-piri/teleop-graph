@@ -20,6 +20,7 @@ from teleop_gate.gate import (
     GateOutput,
     GateState,
 )
+from teleop_gate.limiter import JointLimiter
 
 DT = 0.005  # 200 Hz
 TIMEOUT = 0.2
@@ -173,6 +174,22 @@ def test_engaged_ticks_use_the_time_since_the_previous_tick(gate):
         commands.append(gate.tick(now).command[0])
     steps = [b - a for a, b in itertools.pairwise(commands)]
     assert max(steps) == pytest.approx(0.3 * period)  # cruising: a full 10 ms step per tick
+
+
+def test_the_limiter_runs_in_pieces_of_the_gates_period():
+    unbounded = config(max_lead=(None, None))
+    gate = Gate(unbounded, period_s=0.01)
+    twin = JointLimiter(
+        unbounded.lower, unbounded.upper, unbounded.max_speed, unbounded.max_accel, period_s=0.01
+    )
+    engage(gate, 0.0, target=GOAL)
+    twin.reset((0.0, 0.0))
+    for k in range(1, 101):
+        now = k * 0.01
+        gate.on_measured((0.0, 0.0), now)
+        gate.on_deadman(True, now)
+        gate.on_target(GOAL, now)
+        assert gate.tick(now).command == twin.step(GOAL, 0.01)
 
 
 def test_releasing_the_deadman_holds_at_once(gate):

@@ -53,15 +53,23 @@ class GateOutput:
 
 class Gate:
     def __init__(
-        self, config: "ArmConfig", *, timeout_s: float = 0.2, follow_tolerance: float = 0.02
+        self,
+        config: "ArmConfig",
+        *,
+        timeout_s: float = 0.2,
+        follow_tolerance: float = 0.02,
+        period_s: float = 0.005,
     ) -> None:
+        """``period_s`` is the nominal tick period: the limiter moves in pieces of it."""
         self._joint_names = tuple(config.joint_names)
         self._joints = len(self._joint_names)
         for field in ("lower", "max_lead"):
             if len(getattr(config, field)) != self._joints:
                 raise ValueError(f"config has {self._joints} joint names but {field} does not")
         self._max_lead = tuple(config.max_lead)
-        self._limiter = JointLimiter(config.lower, config.upper, config.max_speed, config.max_accel)
+        self._limiter = JointLimiter(
+            config.lower, config.upper, config.max_speed, config.max_accel, period_s=period_s
+        )
         self._timeout_s = float(timeout_s)
         self._follow_tolerance = float(follow_tolerance)
 

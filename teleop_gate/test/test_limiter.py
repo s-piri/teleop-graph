@@ -44,46 +44,59 @@ def test_never_overshoots_and_arrives(lim):
     assert cmds[-1] == 0.9
 
 
+def make():
+    return JointLimiter([-1.0], [1.0], [0.3], [1.5])
+
+
 def test_a_late_tick_is_capped(lim):
     lim.reset([0.0])
     run(lim, 0.9, 200)
+    twin = make()
+    twin.reset([0.0])
+    run(twin, 0.9, 200)
     before = lim.command[0]
     after = lim.step([0.9], 0.5)[0]
     assert 0.0 < after - before <= 0.3 * MAX_DT_S + 1e-12
-
-
-def make():
-    return JointLimiter([-1.0], [1.0], [0.3], [1.5])
+    assert after == run(twin, 0.9, round(MAX_DT_S / DT))[-1]  # MAX_DT_S in whole pieces
 
 
 @pytest.mark.parametrize("dt", [0.0, -0.1])
 def test_zero_or_negative_dt_does_not_move(lim, dt):
     lim.reset([0.0])
     run(lim, 0.9, 50)
+    lim.step([0.9], 0.007)  # leaves time over for the next tick
     before = lim.command
     assert lim.step([0.9], dt) == before
     assert lim.command == before
     twin = make()
     twin.reset([0.0])
     run(twin, 0.9, 50)
-    assert lim.step([0.9], DT) == twin.step([0.9], DT)  # velocity was untouched
+    twin.step([0.9], 0.007)
+    # velocity and the time carried over were untouched
+    assert run(lim, 0.9, 20, dt=0.004) == run(twin, 0.9, 20, dt=0.004)
 
 
-def test_motion_past_a_limit_is_refused(lim):
-    lim.reset([0.9])
-    assert run(lim, 5.0, 2000)[-1] == 1.0
+SIDES = pytest.mark.parametrize("side", [1.0, -1.0], ids=["upper", "lower"])
 
 
-def test_starting_outside_a_limit_is_not_pulled_inward(lim):
-    lim.reset([1.2])
-    assert run(lim, 1.5, 400)[-1] == 1.2
-    lim.reset([1.2])
-    assert run(lim, 1.2, 400)[-1] == 1.2
+@SIDES
+def test_motion_past_a_limit_is_refused(lim, side):
+    lim.reset([0.9 * side])
+    assert run(lim, 5.0 * side, 2000)[-1] == 1.0 * side
 
 
-def test_starting_outside_a_limit_may_move_inward(lim):
-    lim.reset([1.2])
-    assert run(lim, 0.5, 4000)[-1] == 0.5
+@SIDES
+def test_starting_outside_a_limit_is_not_pulled_inward(lim, side):
+    lim.reset([1.2 * side])
+    assert run(lim, 1.5 * side, 400)[-1] == 1.2 * side
+    lim.reset([1.2 * side])
+    assert run(lim, 1.2 * side, 400)[-1] == 1.2 * side
+
+
+@SIDES
+def test_starting_outside_a_limit_may_move_inward(lim, side):
+    lim.reset([1.2 * side])
+    assert run(lim, 0.5 * side, 4000)[-1] == 0.5 * side
 
 
 @pytest.mark.parametrize("bad", [[0.1, 0.2], [], [math.nan], [math.inf], [-math.inf]])
@@ -112,11 +125,16 @@ def test_reset_rejects_wrong_length(lim):
 
 
 def test_two_joints_are_independent():
-    lim = JointLimiter([-1.0, -1.0], [1.0, 1.0], [0.3, 0.1], [1.5, 1.5])
+    lim = JointLimiter([-1.0, -1.0], [1.0, 1.0], [0.3, 0.1], [1.5, 0.7])
+    alone = [JointLimiter([-1.0], [1.0], [0.3], [1.5]), JointLimiter([-1.0], [1.0], [0.1], [0.7])]
     lim.reset([0.0, 0.0])
+    for twin in alone:
+        twin.reset([0.0])
+    targets = (0.5, -0.7)
     for _ in range(3000):
-        out = lim.step([0.5, 0.5], DT)
-    assert out == (0.5, 0.5)
+        out = lim.step(targets, DT)
+        assert out == tuple(twin.step([t], DT)[0] for twin, t in zip(alone, targets))
+    assert out == targets
 
 
 def test_random_targets_respect_speed_acceleration_and_limits(lim):
@@ -209,3 +227,88 @@ def test_a_target_set_to_the_command_while_cruising_brakes_smoothly(lim):
     second = run(lim, new_target, 600)
     assert_accel_ok(first + second, [0.9] * 200 + [new_target] * 600)
     assert second[-1] == new_target
+
+
+# The limiter moves in whole pieces of its nominal period (DT here) and carries the time
+# left over to the next tick, so uneven ticks can delay the command but cannot bend it.
+
+
+@pytest.mark.parametrize("period_s", [0.0, -DT, math.nan, math.inf])
+def test_the_period_must_be_positive_and_finite(period_s):
+    with pytest.raises(ValueError):
+        JointLimiter([-1.0], [1.0], [0.3], [1.5], period_s=period_s)
+
+
+def test_ticks_up_to_1_ms_off_their_5_ms_slots_give_the_same_commands():
+    # A timer fires each tick up to 1 ms early or late against its own 5 ms schedule.
+    rng = random.Random(7)
+    times = [k * DT + rng.uniform(-0.001, 0.001) for k in range(1200)]
+    targets = [0.9 if k < 300 else -0.4 if k < 700 else 0.2 for k in range(len(times))]
+    lim, twin = make(), make()
+    lim.reset([0.0])
+    twin.reset([0.0])
+    for previous, now, target in zip(times, times[1:], targets):
+        assert lim.step([target], now - previous) == twin.step([target], DT)
+    assert lim.command == (0.2,)
+
+
+def sometimes_late(late_s, share):
+    def tick_length(rng):
+        return late_s if rng.random() < share else rng.uniform(0.004, 0.006)
+
+    return tick_length
+
+
+@pytest.mark.parametrize("limits", [(0.3, 1.5), (1.0, 5.0), (2.0, 10.0)])
+@pytest.mark.parametrize(
+    "tick_length",
+    [sometimes_late(0.015, 0.02), sometimes_late(0.040, 0.01)],
+    ids=["2% at 15 ms", "1% at 40 ms"],
+)
+def test_uneven_ticks_never_carry_the_command_past_a_stationary_goal(limits, tick_length):
+    speed, accel = limits
+    for seed in range(50):
+        rng = random.Random(seed)
+        lim = JointLimiter([-3.0], [3.0], [speed], [accel])
+        lim.reset([0.0])
+        goal = rng.uniform(0.05, 0.9)
+        cmds = [0.0] + [lim.step([goal], tick_length(rng))[0] for _ in range(1500)]
+        assert all(c <= goal + 1e-12 for c in cmds), seed
+        assert all(b >= a for a, b in itertools.pairwise(cmds)), seed  # never reverses
+        assert cmds[-1] == goal
+
+
+@pytest.mark.parametrize("tick_s", [0.004, 0.007])
+def test_steady_ticks_off_the_nominal_period_run_pieces_at_the_nominal_rate(tick_s):
+    def far():  # a goal so far away that the command is still moving after 10 s
+        lim = JointLimiter([-10.0], [10.0], [0.3], [1.5])
+        lim.reset([0.0])
+        return lim
+
+    lim, nominal = far(), far()
+    ticks = round(10.0 / tick_s)
+    for _ in range(ticks):
+        command = lim.step([9.0], tick_s)[0]
+    after_each_piece = [nominal.step([9.0], DT)[0] for _ in range(2100)]  # strictly rising
+    assert command in after_each_piece
+    pieces = after_each_piece.index(command) + 1
+    assert abs(pieces - ticks * tick_s / DT) <= 1
+
+
+def test_a_15_ms_tick_equals_three_5_ms_ticks(lim):
+    lim.reset([0.0])
+    run(lim, 0.9, 50)
+    twin = make()
+    twin.reset([0.0])
+    run(twin, 0.9, 50)
+    assert lim.step([0.9], 3 * DT)[0] == run(twin, 0.9, 3)[-1]
+    assert run(lim, 0.9, 400) == run(twin, 0.9, 400)  # velocity and carry agree too
+
+
+def test_reset_also_forgets_the_time_carried_over(lim):
+    lim.reset([0.0])
+    lim.step([0.9], 0.009)  # one piece, 4 ms carried over
+    lim.reset([0.0])
+    fresh = make()
+    fresh.reset([0.0])
+    assert run(lim, 0.9, 50, dt=0.006) == run(fresh, 0.9, 50, dt=0.006)

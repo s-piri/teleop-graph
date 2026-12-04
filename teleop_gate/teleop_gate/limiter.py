@@ -2,12 +2,18 @@
 
 ROS-free. The limiter never pulls an arm inward on its own: a joint that starts
 outside a limit may move toward the inside, but is refused motion further out.
+
+The command moves in whole pieces of a fixed nominal period, and the time a tick
+leaves over is carried to the next one. Uneven ticks can therefore delay the
+command but cannot bend it: the braking law always plans for a piece of the
+length it is given, so a late tick cannot carry the command past its goal.
 """
 
 import math
 from collections.abc import Sequence
 
 MAX_DT_S = 0.05  # a late tick is treated as this long, so it cannot cause a jump
+FLOOR_GUARD_S = 1e-12  # so that 15 ms at a 5 ms period is three pieces despite float error
 
 
 class JointLimiter:
@@ -17,14 +23,20 @@ class JointLimiter:
         upper: Sequence[float],
         max_speed: Sequence[float],
         max_accel: Sequence[float],
+        *,
+        period_s: float = 0.005,
     ) -> None:
         n = len(lower)
         if not (len(upper) == len(max_speed) == len(max_accel) == n):
             raise ValueError("lower, upper, max_speed and max_accel must have equal length")
+        if not (math.isfinite(period_s) and period_s > 0.0):
+            raise ValueError("period_s must be positive and finite")
         self._lower = tuple(float(x) for x in lower)
         self._upper = tuple(float(x) for x in upper)
         self._max_speed = tuple(float(x) for x in max_speed)
         self._max_accel = tuple(float(x) for x in max_accel)
+        self._period_s = float(period_s)
+        self._carry_s = 0.0  # tick time not yet run as a piece; stays within one period
         self._cmd = [0.0] * n
         self._vel = [0.0] * n
 
@@ -37,15 +49,30 @@ class JointLimiter:
         values = self._checked(positions, "positions")
         self._cmd = values
         self._vel = [0.0] * len(values)
+        self._carry_s = 0.0
 
     def step(self, target: Sequence[float], dt: float) -> tuple[float, ...]:
-        """Advance the command toward the target by one tick and return it."""
+        """Advance the command toward the target by a tick of ``dt`` seconds and return it.
+
+        Normally one piece of the nominal period runs per tick. A tick that brings the
+        time owed to two whole periods runs two pieces, one that leaves nothing owed runs
+        none, and a long gap runs at most ``MAX_DT_S`` worth of pieces.
+        """
         goals = self._checked(target, "target")
         if not math.isfinite(dt):
             raise ValueError("dt must be finite")
         if dt <= 0.0:
             return self.command
-        dt = min(dt, MAX_DT_S)
+        owed = self._carry_s + min(dt, MAX_DT_S)
+        pieces = 0 if owed <= 0.0 else max(1, int((owed + FLOOR_GUARD_S) // self._period_s))
+        self._carry_s = owed - pieces * self._period_s
+        for _ in range(pieces):
+            self._piece(goals)
+        return self.command
+
+    def _piece(self, goals: list[float]) -> None:
+        """Advance every joint by one nominal period."""
+        dt = self._period_s
         for i, want in enumerate(goals):
             cmd = self._cmd[i]
             v = self._vel[i]
@@ -71,7 +98,6 @@ class JointLimiter:
                     cmd, v = lo, 0.0
             self._cmd[i] = cmd
             self._vel[i] = v
-        return self.command
 
     def _checked(self, values: Sequence[float], what: str) -> list[float]:
         out = [float(x) for x in values]
