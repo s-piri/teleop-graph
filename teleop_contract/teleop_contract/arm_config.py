@@ -14,18 +14,18 @@ _VECTOR_FIELDS = ("lower", "upper", "max_speed", "max_accel")
 @dataclass(frozen=True)
 class ArmConfig:
     name: str
-    joint_names: tuple
-    lower: tuple
-    upper: tuple
-    max_speed: tuple
-    max_accel: tuple
+    joint_names: tuple[str, ...]
+    lower: tuple[float, ...]
+    upper: tuple[float, ...]
+    max_speed: tuple[float, ...]
+    max_accel: tuple[float, ...]
 
 
 def packaged_config_path(arm: str) -> Path:
     return Path(str(resources.files("teleop_contract") / "config" / f"{arm}.yaml"))
 
 
-def _vector(data: dict, field: str, count: int) -> tuple:
+def _vector(data: dict, field: str, count: int) -> tuple[float, ...]:
     raw = data.get(field)
     if not isinstance(raw, (list, tuple)):
         raise ValueError(f"{field}: missing or not a list")
@@ -73,7 +73,7 @@ def load_arm_config(path: str | Path) -> ArmConfig:
 
 def order_positions(
     names: Sequence[str], positions: Sequence[float], wanted: Sequence[str]
-) -> tuple | None:
+) -> tuple[float, ...] | None:
     """Return positions in the order of ``wanted``, matched by name.
 
     Returns None if the message is unusable: lengths differ, a name repeats, or a
