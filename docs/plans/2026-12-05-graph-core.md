@@ -308,16 +308,29 @@ def test_wrong_length_or_non_finite_target_is_an_error(): ...  # ValueError; com
 
 Per joint, with velocity `v` kept between calls and reset to 0 by `reset`:
 
+Revised after review of Task 3: the original block snapped to the goal on target reversals, breaking the acceleration limit.
+
 ```python
-dt = min(max(dt, 0.0), MAX_DT_S)
-goal = min(max(target, min(lower, cmd)), max(upper, cmd))   # limits never pull inward
+# before touching state: bad target -> ValueError; non-finite dt -> ValueError;
+# dt <= 0.0 -> return the command unchanged (velocities too)
+dt = min(dt, MAX_DT_S)
+lo = min(lower, cmd)
+hi = max(upper, cmd)                      # limits never pull inward
+goal = min(max(target, lo), hi)
 err = goal - cmd
-v_want = math.copysign(min(max_speed, math.sqrt(2.0 * max_accel * abs(err))), err)
+k = 0.5 * max_accel * dt
+# discrete-time braking speed: after moving v*dt there is still room to stop at max_accel
+v_want = math.copysign(min(max_speed, -k + math.sqrt(k * k + 2.0 * max_accel * abs(err))), err)
 v += min(max(v_want - v, -max_accel * dt), max_accel * dt)
-if abs(v * dt) >= abs(err):
-    cmd, v = goal, 0.0                                      # arrive exactly, no overshoot
+step = v * dt
+if v * err > 0.0 and abs(step) >= abs(err) and abs(v) <= max_accel * dt:
+    cmd, v = goal, 0.0                    # slow final approach: land exactly on the goal
 else:
-    cmd += v * dt
+    cmd += step
+    if cmd > hi:
+        cmd, v = hi, 0.0                  # a position limit wins over the acceleration limit
+    elif cmd < lo:
+        cmd, v = lo, 0.0
 ```
 
 - [ ] **Step 4: Run all checks.** Expected: pass.

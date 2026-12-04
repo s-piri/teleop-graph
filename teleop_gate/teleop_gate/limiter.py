@@ -41,19 +41,34 @@ class JointLimiter:
     def step(self, target: Sequence[float], dt: float) -> tuple[float, ...]:
         """Advance the command toward the target by one tick and return it."""
         goals = self._checked(target, "target")
-        dt = min(max(dt, 0.0), MAX_DT_S)
+        if not math.isfinite(dt):
+            raise ValueError("dt must be finite")
+        if dt <= 0.0:
+            return self.command
+        dt = min(dt, MAX_DT_S)
         for i, want in enumerate(goals):
             cmd = self._cmd[i]
             v = self._vel[i]
             accel = self._max_accel[i]
-            goal = min(max(want, min(self._lower[i], cmd)), max(self._upper[i], cmd))
+            lo = min(self._lower[i], cmd)
+            hi = max(self._upper[i], cmd)  # limits never pull inward
+            goal = min(max(want, lo), hi)
             err = goal - cmd
-            v_want = math.copysign(min(self._max_speed[i], math.sqrt(2.0 * accel * abs(err))), err)
+            k = 0.5 * accel * dt
+            # discrete-time braking speed: after moving v*dt there is still room to stop
+            v_want = math.copysign(
+                min(self._max_speed[i], -k + math.sqrt(k * k + 2.0 * accel * abs(err))), err
+            )
             v += min(max(v_want - v, -accel * dt), accel * dt)
-            if abs(v * dt) >= abs(err):
-                cmd, v = goal, 0.0
+            moved = v * dt
+            if v * err > 0.0 and abs(moved) >= abs(err) and abs(v) <= accel * dt:
+                cmd, v = goal, 0.0  # slow final approach: land exactly on the goal
             else:
-                cmd += v * dt
+                cmd += moved
+                if cmd > hi:
+                    cmd, v = hi, 0.0  # a position limit wins over the acceleration limit
+                elif cmd < lo:
+                    cmd, v = lo, 0.0
             self._cmd[i] = cmd
             self._vel[i] = v
         return self.command
