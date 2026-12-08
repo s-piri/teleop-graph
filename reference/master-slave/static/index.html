@@ -1,0 +1,1248 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>主从遥操面板</title>
+<style>
+  :root {
+    --bg: #f3f4f1; --panel: #ffffff; --line: #dcdfd8; --text: #1b1f1c; --muted: #68706a;
+    --accent: #1f6f5c; --accent-text: #ffffff;
+    --ok: #1f8a4c; --ok-bg: #e2f3e8; --warn: #a86400; --warn-bg: #fbeed3;
+    --bad: #b3261e; --bad-bg: #fbe4e2; --idle: #5d655f; --idle-bg: #e9ebe6;
+    --bar: #c9cec6; --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #141715; --panel: #1d211e; --line: #303630; --text: #e8ebe6; --muted: #98a19a;
+      --accent: #4fb89c; --accent-text: #0d1512;
+      --ok: #6fd596; --ok-bg: #173524; --warn: #f0b955; --warn-bg: #3a2c0f;
+      --bad: #ff8a80; --bad-bg: #40191a; --idle: #a9b1ab; --idle-bg: #2a2f2b;
+      --bar: #3d453f;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 system-ui, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 20px;
+           border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap; }
+  h1 { font-size: 17px; margin: 0; font-weight: 650; }
+  h2 { font-size: 13px; margin: 0 0 10px; color: var(--muted); font-weight: 600; letter-spacing: .04em; }
+  main { display: grid; grid-template-columns: 340px 1fr; gap: 16px; padding: 16px 20px;
+         max-width: 1280px; margin: 0 auto; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; padding: 12px 16px; } }
+  .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .step { display: flex; gap: 10px; align-items: baseline; margin-bottom: 10px; }
+  .step b { font-size: 15px; }
+  .num { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--idle-bg);
+         color: var(--idle); font-size: 12px; font-weight: 700; display: grid; place-items: center; }
+  .badge { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12.5px;
+           font-weight: 650; background: var(--idle-bg); color: var(--idle); white-space: nowrap; }
+  .badge.ok { background: var(--ok-bg); color: var(--ok); }
+  .badge.warn { background: var(--warn-bg); color: var(--warn); }
+  .badge.bad { background: var(--bad-bg); color: var(--bad); }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row + .row { margin-top: 8px; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--text);
+           padding: 8px 14px; border-radius: 8px; cursor: pointer; font-weight: 600; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button.danger { background: var(--bad); color: #fff; border-color: var(--bad); }
+  button.big { width: 100%; padding: 14px; font-size: 16px; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg label { flex: 1; text-align: center; padding: 7px 4px; cursor: pointer; font-size: 14px;
+               border-right: 1px solid var(--line); }
+  .seg label:last-child { border-right: 0; }
+  .seg input { position: absolute; opacity: 0; pointer-events: none; }
+  .seg label:has(input:checked) { background: var(--accent); color: var(--accent-text); font-weight: 650; }
+  .seg label:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .seg label:has(input:disabled) { opacity: .5; cursor: not-allowed; }
+  input[type=password] { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px;
+                         background: var(--bg); color: var(--text); flex: 1; min-width: 0; }
+  .hint { color: var(--muted); font-size: 13px; margin: 8px 0 0; }
+  .msg { font-size: 13px; margin: 8px 0 0; color: var(--bad); min-height: 0; white-space: pre-wrap; word-break: break-word; }
+  .state { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .state .big { font-size: 26px; font-weight: 750; letter-spacing: .02em; }
+  .state .desc { color: var(--muted); font-size: 14px; }
+  .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 14px; }
+  @media (max-width: 560px) { .metrics { grid-template-columns: repeat(2, 1fr); } }
+  .metric { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; }
+  .metric .k { color: var(--muted); font-size: 12px; }
+  .metric .v { font: 600 18px var(--mono); font-variant-numeric: tabular-nums; }
+  .metric .v small { font-size: 12px; color: var(--muted); font-weight: 500; }
+  .tablewrap { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+  th, td { padding: 5px 8px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-size: 12px; font-weight: 600; }
+  td { font: 14px var(--mono); }
+  th:first-child, td:first-child { text-align: left; font-family: inherit; }
+  td.barcell { width: 34%; min-width: 110px; }
+  table.kv td { white-space: normal; text-align: left; font: 14px/1.5 inherit; }
+  table.kv td:first-child { color: var(--muted); width: 38%; }
+  .bar { height: 8px; border-radius: 4px; background: var(--idle-bg); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--ok); border-radius: 4px; }
+  .bar i.warn { background: var(--warn); } .bar i.bad { background: var(--bad); }
+  .empty { color: var(--muted); font-size: 14px; padding: 6px 0; }
+  #log { font: 12.5px/1.55 var(--mono); height: 260px; overflow: auto; background: var(--bg);
+         border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; white-space: pre-wrap; word-break: break-word; }
+  #log .t { color: var(--muted); }
+  #log .w { color: var(--bad); }
+  .spacer { flex: 1; }
+  .cams { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 12px; }
+  @media (max-width: 560px) { .cams { grid-template-columns: 1fr; } }
+  .cam figure { margin: 0; }
+  .cam .view { height: 440px; background: #000; border-radius: 8px; overflow: hidden;
+               display: grid; place-items: center; color: #9aa; font-size: 13px; text-align: center; padding: 0; }
+  .cam img { width: 100%; height: 100%; object-fit: contain; display: block; }
+  .cam figcaption { display: flex; gap: 8px; align-items: center; margin-top: 6px; font-size: 13px; flex-wrap: wrap; }
+  .cam .nums { color: var(--muted); font-family: var(--mono); font-size: 12.5px; }
+  .snapwrap { position: relative; overflow: auto; max-height: 460px; border: 1px solid var(--line);
+              border-radius: 8px; background: #000; margin-top: 10px; }
+  .snapwrap .inner { position: relative; width: 100%; }
+  .snapwrap.zoom .inner { width: 250%; }
+  .snapwrap img { display: block; width: 100%; }
+  .snapwrap svg { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; }
+  .roiout { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-top: 10px; }
+  .roiout img { height: 56px; border-radius: 6px; border: 1px solid var(--line); background: #000; }
+  .roiout .read { font: 700 24px var(--mono); }
+  input[type=number] { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px;
+                       background: var(--bg); color: var(--text); width: 90px; }
+  select, input:not([type]) { font: inherit; padding: 7px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--text); max-width: 100%; }
+  #bS { font-size: 14px; overflow-wrap: anywhere; }
+  .verdict { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+  .verdict .big { font-size: 22px; font-weight: 750; }
+  .verdict .desc { color: var(--muted); font-size: 14px; flex: 1; min-width: 200px; }
+  /* 中英切换: 带 lang 属性的块只显示当前语言那一份; 纯文本元素用 data-en(见 applyLang) */
+  html[lang="en"] [lang="zh-CN"], html[lang="zh-CN"] [lang="en"] { display: none !important; }
+  .seg.lang { flex: none; }
+  .seg.lang label { flex: none; padding: 3px 10px; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 data-en="Nero leader–follower teleop · Wuji dexterous hand">Nero 主从遥操 · Wuji 灵巧手</h1>
+  <span id="procBadge" class="badge" data-en="Not started">未启动</span>
+  <span class="spacer"></span>
+  <div class="seg lang" role="radiogroup" aria-label="语言 / Language">
+    <label><input type="radio" name="lang" value="zh-CN" checked>中文</label>
+    <label><input type="radio" name="lang" value="en">EN</label>
+  </div>
+  <span id="conn" class="badge" data-en="Connecting…">连接中…</span>
+</header>
+
+<main>
+  <div class="col">
+    <section class="card">
+      <div class="step"><span class="num">1</span><b data-en="CAN bus">CAN 总线</b></div>
+      <div class="row" id="canChips"></div>
+      <div class="row" id="canPwRow" hidden>
+        <input type="password" id="canPw" placeholder="sudo 密码" data-en-placeholder="sudo password" autocomplete="off" aria-label="sudo 密码" data-en-aria-label="sudo password">
+      </div>
+      <div class="row"><button id="btnCan" data-en="Bring up CAN">拉起 CAN</button></div>
+      <p class="msg" id="canMsg"></p>
+    </section>
+
+    <section class="card">
+      <div class="step"><span class="num">2</span><b data-en="Start program">启动程序</b></div>
+      <div class="seg" role="radiogroup" aria-label="运行模式" data-en-aria-label="Run mode">
+        <label><input type="radio" name="mode" value="all" checked><span data-en="Arm + hand">臂 + 手</span></label>
+        <label><input type="radio" name="mode" value="arm"><span data-en="Arm only">仅臂</span></label>
+        <label><input type="radio" name="mode" value="hand"><span data-en="Hand only">仅手</span></label>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="mock"> <span data-en="Mock mode (no hardware)">模拟模式（不连硬件）</span></label>
+      </div>
+      <div class="row">
+        <button id="btnStart" class="primary" data-en="Start">启动</button>
+        <button id="btnStop" class="danger" disabled data-en="Stop and exit">停止并退出</button>
+      </div>
+      <p class="hint" data-en="Starting enables the arms automatically: the follower powers up and holds its current pose, and the leader switches to zero-force drag mode (hold the leader arm first). Following does not start automatically.">启动会自动使能：从臂原地上力保位，主臂进入零力拖动（请先扶住主臂）。不会自动开始跟随。</p>
+      <p class="msg" id="startMsg"></p>
+    </section>
+
+    <section class="card">
+      <div class="step"><span class="num">3</span><b data-en="Enable">使能</b><span class="spacer"></span><span id="enBadge" class="badge">—</span></div>
+      <div class="row">
+        <button id="btnEnable" class="primary" disabled data-en="Enable">使能</button>
+        <button id="btnDisable" disabled data-en="Disable">失能</button>
+      </div>
+      <p class="hint" id="enHint" data-en="The arms are enabled automatically on start; use these buttons to disable or re-enable on their own. Disabling cuts the follower's joint torque — it will drop under gravity.">启动时已自动使能；这里可以单独失能或重新使能。失能：从臂关节断力，会在重力下下落。</p>
+    </section>
+
+    <section class="card">
+      <div class="step"><span class="num">4</span><b data-en="Follow">跟随</b></div>
+      <button id="btnToggle" class="primary big" disabled data-en="Start following">开始跟随</button>
+      <p class="hint" id="toggleHint" data-en="Start the program first.">先启动程序。</p>
+    </section>
+  </div>
+
+  <div class="col">
+    <section class="card">
+      <h2 data-en="Arm">机械臂</h2>
+      <div class="state">
+        <span class="big" id="armState">—</span>
+        <span class="desc" id="armDesc" data-en="Program not running">程序未运行</span>
+      </div>
+      <div class="metrics">
+        <div class="metric"><div class="k" data-en="Control loop">控制环</div><div class="v" id="mHz">—</div></div>
+        <div class="metric"><div class="k" data-en="Leader feedback age">主臂反馈延迟</div><div class="v" id="mAge">—</div></div>
+        <div class="metric"><div class="k" data-en="Leader–follower gap">主从姿态落差</div><div class="v" id="mGap">—</div></div>
+        <div class="metric"><div class="k" data-en="Follower tracking error">从臂跟随误差</div><div class="v" id="mLag">—</div></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 data-en="Joint angles (rad)">关节角（rad）</h2>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th data-en="Joint">关节</th><th data-en="Leader">主臂</th><th data-en="Follower target">从臂目标</th><th data-en="Follower actual">从臂实测</th><th data-en="Gap">落差</th><th></th></tr></thead>
+          <tbody id="joints"></tbody>
+        </table>
+      </div>
+      <div class="empty" id="jointsEmpty" data-en="Shown after start.">启动后显示。</div>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <h2 style="margin:0" data-en="Camera sync">摄像头同步</h2><span class="spacer"></span>
+        <button id="btnCam" data-en="Turn cameras on">开启摄像头</button>
+      </div>
+      <div id="camBody" hidden>
+        <div class="verdict" style="margin-top:12px">
+          <span class="big" id="syncVerdict">—</span>
+          <span class="desc" id="syncReason"></span>
+        </div>
+        <div class="metrics" style="grid-template-columns:repeat(3,1fr)">
+          <div class="metric"><div class="k" data-en="Timestamp pairing offset (p95)">时间戳配对偏差（95%）</div><div class="v" id="sPair">—</div></div>
+          <div class="metric"><div class="k" data-en="Image content lag">画面内容延迟</div><div class="v" id="sLag">—</div></div>
+          <div class="metric"><div class="k" data-en="Tolerance">容差</div><div class="v" id="sTol">—</div></div>
+        </div>
+        <table class="kv" id="camPairs" style="margin-top:10px"></table>
+        <div class="row" style="margin-top:10px">
+          <label for="zoomCam" data-en="Zoom">拉近</label><select id="zoomCam"></select>
+          <label for="zoomZ" data-en="Factor">倍数</label><input id="zoomZ" type="number" min="1" max="4" step="0.1" value="1" style="width:70px">
+          <label for="zoomX" data-en="Left ↔ right">左 ↔ 右</label><input id="zoomX" type="range" min="0" max="1" step="0.01" value="0.5" style="width:140px">
+          <label for="zoomY" data-en="Up ↔ down">上 ↔ 下</label><input id="zoomY" type="range" min="0" max="1" step="0.01" value="0.5" style="width:140px">
+          <label data-en="Trim %">裁边 %</label>
+          <label for="trimL" data-en="Left">左</label><input id="trimL" type="number" min="0" max="70" step="1" value="0" style="width:58px">
+          <label for="trimT" data-en="Top">上</label><input id="trimT" type="number" min="0" max="70" step="1" value="0" style="width:58px">
+          <label for="trimR" data-en="Right">右</label><input id="trimR" type="number" min="0" max="70" step="1" value="0" style="width:58px">
+          <label for="trimB" data-en="Bottom">下</label><input id="trimB" type="number" min="0" max="70" step="1" value="0" style="width:58px">
+          <span class="msg" id="zoomMsg" style="margin:0"></span>
+        </div>
+        <div class="cams" id="camTiles"></div>
+        <p class="hint" data-en="The cameras have no hardware sync line; the real frame rate is the reading under each view. Every global camera is compared with the wrist camera; the three numbers above show the worst pair, and the table lists each pair. Close timestamps don't guarantee simultaneous exposure. Image content lag can only be estimated when both views see shared motion; a positive value means the wrist view lags that global camera.">几台相机之间没有硬件同步线，实际帧率以各画面下方读数为准。每一路全局相机都和腕部相机比较；上方三个数取各组里最差的一组，逐组数值见表。时间戳接近不代表曝光严格同步；画面内容延迟只在两个画面有共同运动时可估计，正值表示腕部画面比该全局相机晚。</p>
+      </div>
+      <p class="hint" id="camOffHint" data-en="When on, shows each live feed and continuously checks frame rate, timestamp offset and image content lag.">开启后显示各路实时画面，并持续检测帧率、时间戳偏差和画面内容延迟。</p>
+      <p class="msg" id="camMsg"></p>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <h2 style="margin:0" data-en="Demo recording">示教录制</h2><span class="spacer"></span>
+        <span class="badge" id="demoBadge" data-en="Not recording">未录制</span>
+      </div>
+      <div class="row" style="margin-top:12px">
+        <label for="demoTask" data-en="Task">任务名</label><input id="demoTask" placeholder="例如：抓起水瓶放到盒子里" data-en-placeholder="e.g. pick up the bottle and put it in the box" style="flex:1;min-width:200px" maxlength="80">
+        <button id="btnDemo" data-en="Record one">开始录一条</button>
+      </div>
+      <p class="msg" id="demoLive" style="color:var(--ok)"></p>
+      <div id="demoLast" hidden>
+        <table class="kv" id="demoTable"></table>
+        <div class="row"><button id="btnDemoDiscard" data-en="Discard this one (delete)">这条不要了，删除</button></div>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <label for="demoPick" data-en="Review">回看</label>
+        <select id="demoPick" style="flex:1;min-width:200px"></select>
+        <button id="btnDemoPlay" data-en="Play">播放这一条</button>
+        <label for="demoRate" data-en="Speed">速度</label>
+        <select id="demoRate"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+      </div>
+      <p class="msg" id="demoPlayMsg"></p>
+      <video id="demoVideo" controls muted playsinline hidden style="width:100%;border-radius:8px;background:#000"></video>
+      <p class="hint" lang="zh-CN">遥操作运行时才能录。每条示教存成 <code>runs/demo_日期_时间/</code> 一个文件夹：每路相机一个 MP4 和逐帧时间表，加上 50 次/秒的状态表（主臂关节角、下发给从臂的指令、从臂实测、手的目标角/实测角/effort、手套关键点）和一份配置说明，全部用同一个时钟，可按时间对齐。摄像头没开会自动打开；录制期间不能关摄像头、不能用握力台架。遥操作中途退出时录制自动停止并保存。</p>
+      <p class="hint" lang="en">Recording only works while teleop is running. Each demo is saved as one folder, <code>runs/demo_DATE_TIME/</code>: an MP4 and a per-frame timestamp table for each camera, a 50 Hz state table (leader joint angles, commands sent to the follower, follower measured angles, hand target/measured angles and effort, glove keypoints) and a config record — all on one clock, so they can be aligned by time. Cameras are turned on automatically if they're off; while recording you can't turn the cameras off or use the grip bench. If teleop exits mid-recording, the recording stops and is saved automatically.</p>
+      <p class="msg" id="demoMsg"></p>
+    </section>
+
+    <section class="card">
+      <div class="row">
+        <h2 style="margin:0" data-en="Grip-force bench">握力台架</h2><span class="spacer"></span>
+        <span class="badge" id="bnBadge" data-en="Not recording">未录制</span>
+      </div>
+      <p class="hint" data-en="Records the effort and angle of all 20 hand joints together with the scale reading seen by the ZED camera. Frame rate depends on the selected mode. Effort is the drive command, not measured current; a shared timestamp does not compensate for the scale's display refresh or filtering delay.">同步记录灵巧手 20 个关节的 effort、角度与 ZED 拍到的秤读数。帧率取决于所选档位。effort 是驱动量，不是实测电流；共同时间戳不代表已补偿仪表刷新和滤波延迟。</p>
+
+      <div class="step" style="margin-top:14px"><span class="num">A</span><b data-en="Calibrate the scale display">标定秤的显示屏</b>
+        <span class="spacer"></span><span class="badge" id="roiBadge" data-en="Not calibrated">未标定</span></div>
+      <div class="seg" role="radiogroup" aria-label="ZED 档位" data-en-aria-label="ZED mode">
+        <label><input type="radio" name="bmode" value="2k15" checked><span data-en="2208×1242 · 15 fps">2208×1242 · 15 帧</span></label>
+        <label><input type="radio" name="bmode" value="1080p30"><span data-en="1920×1080 · 30 fps">1920×1080 · 30 帧</span></label>
+        <label><input type="radio" name="bmode" value="720p60"><span data-en="1280×720 · 60 fps">1280×720 · 60 帧</span></label>
+      </div>
+      <div class="row">
+        <label for="bnDigits" data-en="Digits">数字位数</label>
+        <input type="number" id="bnDigits" min="0" max="8" step="1" value="5">
+        <label for="bnDec" data-en="of which decimals">其中小数位</label>
+        <input type="number" id="bnDec" min="0" max="4" step="1" value="1">
+      </div>
+      <p class="hint" data-en="Enter how many of the last digits are decimals (this scale shows one decimal, so 1). Count digits at full width (a maximum of 2999.9 is 5 digits); when marking the box, leave room on the left for the leading digit so it isn't cut off once the reading passes 1000 g.">最后几位是小数就填几（这台秤最后一位是小数，填 1）。位数按满位时算（最大 2999.9 就是 5 位）；标定时把框往左多留出高位的位置，过 1000 克时多亮的那一位才不会被切掉。</p>
+      <div class="row">
+        <button id="btnSnap" data-en="Take a ZED snapshot">拍一张 ZED 画面</button>
+        <button id="btnZoom" hidden data-en="Zoom in">放大</button>
+        <button id="btnRedo" hidden data-en="Re-pick the 4 corners">重新点四个角</button>
+      </div>
+      <p class="hint" id="snapHint" data-en="After the snapshot, click the four corners of the digit area in the image (any order). Enclose the whole group of digits with a small margin all round; don't cut into any digit.">拍照后，在画面里点数字区域的四个角（顺序随意）。把要读的那组数字整个框住，四周留一点边，不要切到数字。</p>
+      <div class="snapwrap" id="snapWrap" hidden>
+        <div class="inner">
+          <img id="snapImg" alt="ZED 左眼画面，用于标定秤的显示屏位置" data-en-alt="ZED left-eye image, used to locate the scale display">
+          <svg id="snapSvg" preserveAspectRatio="none"></svg>
+        </div>
+      </div>
+      <div class="roiout" id="roiOut" hidden>
+        <img id="roiImg" alt="拉正后的显示屏截图" data-en-alt="Rectified crop of the display">
+        <span data-en="Reading">识别结果</span><span class="read" id="roiText">—</span>
+        <span class="hint" style="margin:0" data-en="If this doesn't match the scale, re-pick: the box must enclose the digits completely, with a small margin.">和秤上的数字不一致就重新点：框要把数字整个包住，四周留一点边。</span>
+      </div>
+      <p class="msg" id="snapMsg"></p>
+
+      <div class="step" style="margin-top:16px"><span class="num">B</span><b data-en="Train recognition">训练识别</b>
+        <span class="spacer"></span><span class="badge" id="trainBadge" data-en="Not trained">未训练</span></div>
+      <div class="row"><button id="btnTrain" data-en="Train on latest recording">用最近一段录制训练</button></div>
+      <p class="hint" id="trainHint" data-en="After calibrating, first record at least 30 s with &quot;No hand&quot;, making the reading change a lot; then click Train. It learns the fixed position of each digit, which makes reading more accurate and lets it spot and drop frames where old and new digits overlap mid-change. If you re-pick the corners, record and train again.">标定后先「不连手」录 30 秒以上，期间让读数多变化；再点训练。程序会学出每一位数字的固定位置，之后读得更准，还能认出并丢掉换数瞬间新旧数字叠在一起的帧。重新点过四个角就要重新录、重新训练。</p>
+      <p class="msg" id="trainMsg"></p>
+
+      <div class="step" style="margin-top:16px"><span class="num">C</span><b data-en="Record">录制</b></div>
+      <div class="row">
+        <label for="calUnit" data-en="Scale unit">仪表单位</label>
+        <select id="calUnit"><option value="unknown" data-en="Select (as shown on the scale)">请选择（按仪表显示）</option><option>N</option><option>g</option><option>kg</option><option>kgf</option></select>
+        <label for="calZero" data-en="No-contact reading">无接触读数</label><input id="calZero" type="number" value="0" step="any">
+      </div>
+      <div class="row">
+        <label for="calPose" data-en="Pose ID">姿态编号</label><input id="calPose" placeholder="例如 P01" data-en-placeholder="e.g. P01" maxlength="160">
+        <label for="calContact" data-en="Contact point / direction">接触点 / 方向</label><input id="calContact" placeholder="例如 左食指指腹，竖直向下" data-en-placeholder="e.g. left index finger pad, straight down" maxlength="160">
+      </div>
+      <div class="row">
+        <label for="calPitch" data-en="Pitch °">俯仰角 °</label><input id="calPitch" type="number" min="-90" max="90" step="0.5" placeholder="没量就留空" data-en-placeholder="optional" style="width:110px">
+        <label for="calRoll" data-en="Roll °">侧倾角 °</label><input id="calRoll" type="number" min="-90" max="90" step="0.5" placeholder="没量就留空" data-en-placeholder="optional" style="width:110px">
+      </div>
+      <details id="tiltHelp" style="margin-top:8px"><summary data-en="How to measure pitch and roll accurately (open for diagrams)">俯仰角、侧倾角怎么量才准（点开看图）</summary>
+        <div class="row" style="align-items:flex-start; gap:20px; margin-top:8px">
+          <figure style="margin:0; flex:1 1 220px; max-width:300px">
+            <svg viewBox="0 0 280 150" width="100%" role="img" aria-label="侧面看：直尺顺着手指方向放在手背上，直尺和水平线的夹角是俯仰角" data-en-aria-label="Side view: a ruler laid along the finger direction on the back of the hand; the angle between the ruler and the horizontal is the pitch" fill="none" stroke="currentColor" stroke-width="2" font-size="12">
+              <line x1="20" y1="48" x2="262" y2="48" stroke-dasharray="4 4" opacity=".5"/>
+              <text x="262" y="40" text-anchor="end" fill="currentColor" stroke="none" opacity=".75" data-en="horizontal">水平线</text>
+              <path d="M20 56 L150 84 Q205 98 222 136" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" opacity=".22"/>
+              <text x="14" y="92" fill="currentColor" stroke="none" data-en="wrist">手腕</text><text x="128" y="122" fill="currentColor" stroke="none" data-en="knuckle">指根</text><text x="234" y="140" fill="currentColor" stroke="none" data-en="tip">指尖</text>
+              <line x1="20" y1="46" x2="158" y2="76" style="stroke:var(--accent)" stroke-width="4"/>
+              <path d="M96 48 A76 76 0 0 1 94 62" style="stroke:var(--bad)"/>
+              <text x="104" y="62" style="fill:var(--bad)" stroke="none" data-en="pitch">俯仰角</text>
+              <text x="20" y="30" style="fill:var(--accent)" stroke="none" data-en="ruler + phone's long edge">直尺＋手机长边</text>
+            </svg>
+            <figcaption class="hint"><span lang="zh-CN"><b>俯仰</b>（从侧面看）：尺子放在手背中线上，从<b>手腕中间指向中指根</b>，<b>停在指根凸起之前</b>，不要搭到手指上。<b>指根那头低填负数</b>，高填正数。</span><span lang="en"><b>Pitch</b> (side view): lay the ruler on the midline of the back of the hand, <b>from the middle of the wrist toward the middle-finger knuckle</b>, <b>stopping before the knuckle bump</b> — don't rest it on the fingers. <b>Knuckle end lower → negative</b>, higher → positive.</span></figcaption>
+          </figure>
+          <figure style="margin:0; flex:1 1 220px; max-width:300px">
+            <svg viewBox="0 0 280 150" width="100%" role="img" aria-label="从指尖正前方看（左手，拇指侧在左）：直尺横放在指根后面的手背上，直尺和水平线的夹角是侧倾角" data-en-aria-label="Viewed from straight in front of the fingertips (left hand, thumb side on the left): a ruler laid across the back of the hand behind the knuckles; the angle between the ruler and the horizontal is the roll" fill="none" stroke="currentColor" stroke-width="2" font-size="12">
+              <line x1="24" y1="56" x2="256" y2="56" stroke-dasharray="4 4" opacity=".5"/>
+              <text x="256" y="46" text-anchor="end" fill="currentColor" stroke="none" opacity=".75" data-en="horizontal">水平线</text>
+              <g opacity=".3" fill="currentColor" stroke="none"><circle cx="74" cy="104" r="17"/><circle cx="116" cy="97" r="17"/><circle cx="158" cy="90" r="17"/><circle cx="200" cy="83" r="17"/></g>
+              <text x="40" y="142" fill="currentColor" stroke="none" data-en="thumb (index) side">拇指（食指）侧</text><text x="200" y="122" fill="currentColor" stroke="none" lang="zh-CN">小指侧</text><text x="278" y="122" text-anchor="end" fill="currentColor" stroke="none" lang="en">little-finger side</text>
+              <line x1="42" y1="90" x2="232" y2="58" style="stroke:var(--accent)" stroke-width="4"/>
+              <path d="M66 56 A178 178 0 0 0 68 84" style="stroke:var(--bad)"/>
+              <text x="22" y="76" style="fill:var(--bad)" stroke="none" data-en="roll">侧倾角</text>
+            </svg>
+            <figcaption class="hint"><span lang="zh-CN"><b>侧倾</b>（左手，从指尖往手腕看）：尺子<b>横放在四个指根后面约 1 厘米的手背上</b>，不要压在指根凸起上。<b>拇指（食指）那侧低填负数</b>，高填正数。图里这种要填负数。</span><span lang="en"><b>Roll</b> (left hand, looking from the fingertips toward the wrist): lay the ruler <b>across the back of the hand about 1 cm behind the four knuckles</b>, not on the knuckle bumps. <b>Thumb (index) side lower → negative</b>, higher → positive. The case shown is negative.</span></figcaption>
+          </figure>
+        </div>
+        <ol class="hint" style="padding-left:20px; margin:8px 0 0" lang="zh-CN">
+          <li>准备一把 15 厘米硬直尺（或硬卡片），手机打开水平仪（iPhone：测距仪 → 水平仪）。手机要<b>立起来、用长边贴着尺子</b>，不要平放，平放只给一个总倾角。</li>
+          <li><b>先验手机</b>：长边立在桌面上读一次，原地掉头再读一次。两次差超过 1°，就按第 5 步每次都掉头取平均。</li>
+          <li>尺子<b>轻轻搭</b>在手背上，避开魔术贴和凸起的指根；<b>不要压手</b>，臂在上力保位，压了会偏。</li>
+          <li>手机长边贴尺子，等数字不跳了再读，读到 0.5°。</li>
+          <li><b>手机掉头再读一次，两次取平均</b>（抵消手机自己的误差）。这样算一次，<b>重复 3 次取中间值</b>；3 次差超过 2° 就重来。</li>
+          <li>正负号看哪头低，不看手机上的符号。</li>
+          <li><b>臂不动、只挪秤：不用重量。</b>臂动过、失能过或开过遥操作：必须重量。刷新页面后这两格会清空，要重填。</li>
+        </ol>
+        <ol class="hint" style="padding-left:20px; margin:8px 0 0" lang="en">
+          <li>Get a 15 cm rigid ruler (or a stiff card) and open a level app on your phone (iPhone: Measure → Level). Hold the phone <b>upright with its long edge against the ruler</b>, not flat — lying flat only gives a combined tilt.</li>
+          <li><b>Check the phone first</b>: stand it on its long edge on the table and read, then turn it end-for-end in place and read again. If the two differ by more than 1°, always average both orientations as in step 5.</li>
+          <li><b>Rest the ruler lightly</b> on the back of the hand, avoiding the Velcro strap and the knuckle bumps. <b>Don't press on the hand</b> — the arm is holding position under power and pressing will shift it.</li>
+          <li>Put the phone's long edge against the ruler, wait for the number to settle, and read to 0.5°.</li>
+          <li><b>Turn the phone end-for-end, read again and average the two</b> (this cancels the phone's own error). That's one measurement; <b>repeat 3 times and take the median</b>. If the 3 differ by more than 2°, start over.</li>
+          <li>Take the sign from which end is lower, not from the sign shown on the phone.</li>
+          <li><b>Arm unchanged and only the scale moved: no need to re-measure.</b> If the arm has moved, been disabled, or run teleop, you must re-measure. These two fields clear when the page is reloaded and need filling in again.</li>
+        </ol>
+      </details>
+      <details style="margin-top:8px"><summary data-en="Stable-segment check thresholds (tune per experiment)">稳定段检查阈值（按实验调整）</summary>
+        <div class="row"><label for="calForceRange" data-en="Max force peak-to-peak, N">力峰峰值上限 N</label><input id="calForceRange" type="number" min="0.001" step="any" value="0.5">
+        <label for="calPosRange" data-en="Max joint-angle change, rad">关节角变化上限 rad</label><input id="calPosRange" type="number" min="0.001" step="any" value="0.03"></div>
+        <p class="hint" data-en="The defaults are only a first-pass screen, not a promise of calibration accuracy. g / kg are converted as a vertical gravity load; always check the unit, the contact direction and the scale's accuracy.">默认值只是初筛设置，不是标定精度承诺。g / kg 按竖直重力载荷换算；必须核对单位、接触方向和仪表准确度。</p>
+      </details>
+      <div class="seg" role="radiogroup" aria-label="灵巧手驱动方式" data-en-aria-label="Hand drive mode">
+        <label><input type="radio" name="drive" value="glove" checked><span data-en="Glove-driven">手套带动</span></label>
+        <label><input type="radio" name="drive" value="hold"><span data-en="Hold current pose">保持当前姿态</span></label>
+        <label><input type="radio" name="drive" value="auto"><span data-en="Automatic">程序自动</span></label>
+        <label><input type="radio" name="drive" value="none"><span data-en="No hand">不连手</span></label>
+      </div>
+      <div id="autoBox" hidden>
+        <div class="row">
+          <label for="autoFinger" data-en="Pressing finger">下压手指</label>
+          <select id="autoFinger"><option value="0" data-en="Thumb">拇指</option><option value="1" selected data-en="Index">食指</option><option value="2" data-en="Middle">中指</option><option value="3" data-en="Ring">无名指</option><option value="4" data-en="Little">小指</option></select>
+          <label for="autoJoints" data-en="Driven joints">出力关节</label>
+          <select id="autoJoints"><option value="0,2,3" selected data-en="0, 2, 3 (whole-finger curl)">0、2、3 号（整指弯曲）</option><option value="0" data-en="0 only (base)">只 0 号（指根）</option><option value="0,3" data-en="0, 3 (skip mid joint)">0、3 号（跳过第一指节）</option><option value="2,3" data-en="2, 3 (mid + tip)">2、3 号（两个指节）</option><option value="3" data-en="3 only (tip)">只 3 号（指尖）</option><option value="1" data-en="1 only (side swing, thumb only)">只 1 号（侧摆，仅拇指）</option><option value="0,1" data-en="0, 1 (thumb only)">0、1 号（仅拇指）</option><option value="0,1,3" data-en="0, 1, 3 (thumb only)">0、1、3 号（仅拇指）</option></select>
+        </div>
+        <div class="row">
+          <label for="autoMode" data-en="Loading mode">加力方式</label>
+          <select id="autoMode"><option value="effort" selected data-en="Effort levels: hold at each level and read the scale (load + unload)">effort 档位：到档停住读秤（加载＋卸载）</option><option value="ramp" data-en="Slow continuous ramp (for fitting)">连续慢加力（拟合用）</option><option value="steps" data-en="Hold at target readings">按读数分级停留</option></select>
+          <span id="autoEffBox"><label for="autoEffLevels" data-en="Effort levels, A">effort 档位 A</label><input id="autoEffLevels" value="0.4,0.7,1.0,1.3,1.6" style="width:170px">
+          <label for="autoHold" data-en="Hold per level, s">每档停留 秒</label><input id="autoHold" type="number" min="2" max="10" step="1" value="5" style="width:64px"></span>
+          <span id="autoLevBox" hidden><label for="autoLevels" data-en="Target readings">目标读数</label><input id="autoLevels" value="200,500,800,1100,1400" style="width:190px"></span>
+        </div>
+        <div class="row">
+          <label for="autoCycles" id="autoCyclesLbl">重复次数</label><input id="autoCycles" type="number" min="1" max="10" value="5" style="width:64px">
+          <span id="autoValBox" hidden><label for="autoVal" data-en="Validation cycles">验证循环</label><input id="autoVal" type="number" min="0" max="10" value="0" style="width:64px"></span>
+          <label for="autoDir" data-en="Press direction">下压方向</label>
+          <select id="autoDir"><option value="1" selected data-en="Angle increasing (flex)">关节角增大（弯曲）</option><option value="-1" data-en="Angle decreasing">关节角减小</option></select>
+          <label for="autoSum" data-en="Whole-hand effort sum limit">整手 effort 总和上限</label><input id="autoSum" type="number" min="0.5" max="8" step="0.5" value="8" style="width:64px">
+        </div>
+        <div class="row">
+          <label for="autoLim" data-en="Per-joint effort limit, A">单关节 effort 上限 A</label><input id="autoLim" type="number" min="0.3" max="2" step="0.1" value="2" style="width:64px">
+          <label for="autoTmax" data-en="Stop new cycles at, °C">停新循环的温度 °C</label><input id="autoTmax" type="number" min="50" max="80" step="1" value="80" style="width:64px">
+        </div>
+        <p class="hint" lang="zh-CN">开始前：把手摆成抓握时的弯曲姿态，下压手指的指腹悬在秤面上方约 1 厘米，其余手指不碰秤，秤已归零并亮着。程序从当前姿态出发，只转动所选手指的出力关节，其余关节不动。「effort 档位」每个循环从低到高逐档加力：指根关节（编号最小的出力关节）的 effort 到档就停住，停留期间读秤，停完再加到下一档；最高一档停完后，按加载时各档停住的关节位置逐档退回，每个位置同样停住读秤（卸载时电机反转，effort 不能再当到档信号，所以按位置退）。档位最高只能到单关节上限的 90%，上限只当保护；某一档到不了（到顶、行程到头、25 秒时限）就不硬顶，直接开始卸载。录完点 E 区的复核按钮得到“第几档对应多少力、每次相差多少”的表。「连续慢加力」每个循环慢慢加力，一到顶就立刻松开，不在最大出力下停留：任一出力关节顶在上限累计 3 秒、读数不再上涨、加力超过 25 秒、到目标读数、或整手 effort 总和接近上限（最高 8）都算到顶。任一关节到「停新循环的温度」（最高 80 °C）：不打断当前这次按压，做完这个循环就结束；按压途中最高温度 ≥83 °C 并持续 5 秒：立刻松开，收尾后结束；录完运行 <code>python tools/fit_effort.py</code> 得到 effort→力 的拟合和验证误差。随时可点「停止录制」中止，手指回到开始姿态。</p>
+        <p class="hint" lang="en">Before starting: put the hand in a curled grasp pose with the pressing finger's pad about 1 cm above the scale pan, the other fingers clear of the scale, and the scale zeroed and switched on. The program starts from the current pose and moves only the driven joints of the selected finger; all other joints stay still. <b>Effort levels</b>: each cycle steps the effort up level by level — when the base joint (the lowest-numbered driven joint) reaches a level it holds there while the scale is read, then steps up to the next level. After the top level it steps back down through the joint positions recorded at each level during loading, again holding and reading at each one (when unloading the motor reverses, so effort can no longer signal the level — it retreats by position). Levels can go up to at most 90% of the per-joint limit; the limit is only a safeguard. If a level can't be reached (saturated, end of travel, or the 25 s time limit) it doesn't force it and starts unloading. Afterwards, the review button in section E gives a table of how much force each level produced and how much it varied. <b>Slow continuous ramp</b>: each cycle ramps the force up slowly and lets go as soon as it tops out, without dwelling at maximum output. It counts as topped out when any driven joint has been at its limit for 3 s in total, the reading stops rising, loading has lasted over 25 s, the target reading is reached, or the whole-hand effort sum nears its limit (max 8). If any joint reaches the "Stop new cycles at" temperature (max 80 °C), the current press is not interrupted and the run ends after this cycle; if the peak temperature stays ≥ 83 °C for 5 s during a press, it lets go immediately, wraps up and ends. Afterwards run <code>python tools/fit_effort.py</code> for the effort→force fit and validation error. Click "Stop recording" at any time to abort; the finger returns to its starting pose.</p>
+        <p class="msg" id="autoState" style="color:var(--ok)"></p>
+      </div>
+      <div class="row">
+        <label for="bnDur" data-en="Duration (s)">时长（秒）</label>
+        <input type="number" id="bnDur" min="0" step="1" placeholder="不限" data-en-placeholder="no limit">
+        <button id="btnBench" class="primary" data-en="Start recording">开始录制</button>
+        <button id="btnHome" title="所有手指慢慢张开到全开姿态，约 4 秒" data-en-title="All fingers slowly open to the fully open pose, about 4 s" data-en="Open hand (home)">手张开回 home</button>
+      </div>
+      <div class="metrics">
+        <div class="metric"><div class="k" data-en="Elapsed">已录时长</div><div class="v" id="bT">—</div></div>
+        <div class="metric"><div class="k" data-en="Frames / dropped">帧数 / 丢帧</div><div class="v" id="bF">—</div></div>
+        <div class="metric"><div class="k" data-en="Scale reading">秤读数</div><div class="v" id="bS">—</div></div>
+        <div class="metric"><div class="k" data-en="Effort sum / max">effort 总和 / 最大</div><div class="v" id="bE">—</div></div>
+      </div>
+      <p class="hint" id="bnDone" data-en="Recording turns off the camera preview above (only one program can use the ZED at a time).">录制会自动关闭上面的摄像头预览（ZED 同一时间只能被一个程序使用）。</p>
+      <p class="msg" id="bnMsg"></p>
+      <div class="step" style="margin-top:16px"><span class="num">D</span><b data-en="Mark stable force segments">标记稳定受力段</b><span id="segBadge" class="badge" data-en="None recorded">未记录</span></div>
+      <div class="row">
+        <label for="segCycle" data-en="Cycle #">循环编号</label><input id="segCycle" value="1" maxlength="40" style="width:80px">
+        <label for="segPhase" data-en="Phase">阶段</label><select id="segPhase"><option value="baseline" data-en="No-contact baseline">无接触基线</option><option value="loading" selected data-en="Loading">加载</option><option value="unloading" data-en="Unloading">卸载</option></select>
+        <label for="segSplit" data-en="Use">用途</label><select id="segSplit"><option value="fit" data-en="Fit">拟合</option><option value="validation" data-en="Validation">独立验证</option></select>
+      </div>
+      <div class="row"><button id="btnSegStart" disabled data-en="Reading stable — start mark">读数稳定，开始标记</button><button id="btnSegEnd" disabled data-en="End segment">结束本段</button></div>
+      <p class="hint" data-en="Hold each segment for 2–3 s, then end it; use the same cycle number and use for one load–unload pass. These buttons only mark data; they don't control motion. Results are exported to segments.csv when done; candidate samples still need manual checking and don't mean the calibration passed.">每段保持 2–3 秒后结束；同一次加载—卸载使用同一循环编号和用途。按钮只标记数据，不控制运动。完成后导出 segments.csv；候选样本仍需人工核对，不等于标定通过。</p>
+      <p class="msg" id="segMsg"></p><div id="segResults" class="hint"></div>
+
+      <div class="step" style="margin-top:16px"><span class="num">E</span><b data-en="Manual review">人工复核</b><span class="spacer"></span><span class="badge" id="revBadge" data-en="Not reviewed">未复核</span></div>
+      <div class="row"><button id="btnReview" data-en="Plot curves: does effort track force?">画曲线，看 effort 和力是否相关</button></div>
+      <p class="hint" data-en="Uses the latest &quot;Automatic&quot; recording: plots the force measured by the scale against the force computed from effort, with the correlation and validation error, and builds a reading-check sheet so you can compare against the digits in the snapshots.">用最近一段「程序自动」的录制：画出秤测到的力和用 effort 算出的力，并给出相关程度和验证误差；同时生成一张读数核对图，供你对照截图上的数字。</p>
+      <p class="msg" id="revMsg"></p>
+      <div id="revOut" hidden>
+        <table class="kv" id="revTable"></table>
+        <p class="hint" data-en="Top: force over time (blue = scale, red = computed from effort, dashed = validation cycles). Middle: effort per joint. Bottom: computed vs measured force — the closer the points are to the diagonal the better; crosses are validation cycles not used in the fit.">上：力随时间（蓝 = 秤，红 = 用 effort 算的，虚线 = 验证循环）。中：各关节 effort。下：算出的力对测到的力，点越贴近斜线越好，叉是没参与拟合的验证循环。</p>
+        <img id="revFit" alt="effort 与力的曲线和散点图" data-en-alt="Effort vs force curves and scatter plot" style="width:100%;border-radius:8px">
+        <p class="hint" style="margin-top:12px" data-en="Reading check: above each cell is the value the program read, below it the snapshot from that moment — check each one matches.">读数核对：每格上方是程序读出的数，下面是当时的截图，逐格看是否一致。</p>
+        <img id="revOcr" alt="读数核对图" data-en-alt="Reading-check sheet" style="width:100%;border-radius:8px">
+      </div>
+    </section>
+
+    <section class="card">
+      <h2 data-en="Dexterous hand">灵巧手</h2>
+      <div class="row">
+        <span class="badge" id="handBadge" data-en="Not active">未启用</span>
+        <span class="desc" id="handDesc" style="color:var(--muted);font-size:14px"></span>
+      </div>
+      <div class="step" style="margin-top:14px"><b data-en="Joint temperatures (live)">关节温度（实时）</b><span class="spacer"></span><span class="badge" id="tempBadge" data-en="No data">无数据</span></div>
+      <table id="tempTable" aria-label="灵巧手各关节温度，单位摄氏度" data-en-aria-label="Hand joint temperatures, °C">
+        <thead><tr><th data-en="Finger">手指</th><th data-en="Base">指根</th><th data-en="Side">侧摆</th><th data-en="Mid">第一指节</th><th data-en="Tip">指尖</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="step" style="margin-top:14px"><b data-en="Set a pose with the glove">戴手套摆姿态</b><span class="spacer"></span><span class="badge" data-en="Start pose for automatic recording">自动录制的开始姿态</span></div>
+      <div class="row">
+        <label for="poseSec" data-en="Glove-driven for">手套带动</label>
+        <select id="poseSec"><option value="10" data-en="10 s">10 秒</option><option value="15" selected data-en="15 s">15 秒</option><option value="30" data-en="30 s">30 秒</option></select>
+        <button id="btnPoseCap" data-en="Start: freeze and save when time is up">开始：到时间定住并保存</button>
+        <button id="btnPoseGo" data-en="Go to saved pose">回到已保存的姿态</button>
+      </div>
+      <p class="hint" data-en="After &quot;Start&quot;, the robot hand follows the glove; when time is up it freezes and saves the actual angles of all 20 joints (overwriting the previous save). &quot;Go to saved pose&quot; then moves back to that same pose in about 3 s, so it can be reproduced across fingers and days. Don't hold anything in the hand; unavailable while recording or while the arm program is running.">点「开始」后机械手跟着手套动，到时间自动定住，把这一刻机械手 20 个关节的实际角度存下来（覆盖上一次保存的）。之后「回到已保存的姿态」约 3 秒走回同一个姿态，换手指、换天都能复现。手里不要握东西；录制或机械臂程序运行时不能用。</p>
+      <p class="msg" id="poseMsg"></p>
+      <div class="step" style="margin-top:14px"><b data-en="Joint jog">关节试动</b><span class="spacer"></span><span class="badge" id="jogBadge" data-en="For checking direction">确认方向用</span></div>
+      <div class="row">
+        <label for="jogFinger" data-en="Finger">手指</label>
+        <select id="jogFinger"><option value="0" data-en="Thumb">拇指</option><option value="1" data-en="Index">食指</option><option value="2" data-en="Middle">中指</option><option value="3" data-en="Ring">无名指</option><option value="4" data-en="Little">小指</option></select>
+        <label for="jogJoint" data-en="Joint">关节</label>
+        <select id="jogJoint"><option value="0" data-en="0 (base)">0 号（指根）</option><option value="1" data-en="1 (side)">1 号（侧摆）</option><option value="2" data-en="2 (mid)">2 号（第一指节）</option><option value="3" data-en="3 (tip)">3 号（指尖）</option></select>
+        <label for="jogStep" data-en="Step">每次</label>
+        <select id="jogStep"><option value="0.05">0.05 rad</option><option value="0.1" selected>0.1 rad</option><option value="0.2">0.2 rad</option></select>
+      </div>
+      <div class="row"><button id="btnJogMinus" data-en="Angle decrease −">关节角减小 −</button><button id="btnJogPlus" data-en="Angle increase +">关节角增大 +</button></div>
+      <p class="hint" data-en="Each click slowly moves the selected joint one small step; all other joints stay still. Use it to see which way each joint moves before choosing the joints and direction for automatic pressing. Unavailable while recording or while the arm program is running.">每点一次，所选关节慢慢转一小步，其余关节不动。用来看清每个关节往哪边动，再决定自动下压用哪几个关节、哪个方向。录制或机械臂程序运行时不能用。</p>
+      <p class="msg" id="jogMsg"></p>
+      <div class="step" style="margin-top:14px"><b data-en="Joint effort (live)">关节 effort（实时）</b><span class="spacer"></span><span class="badge" id="effBadge" data-en="Not recording">未录制</span></div>
+      <table id="effTable" aria-label="灵巧手各关节 effort，单位安培" data-en-aria-label="Hand joint effort, A">
+        <thead><tr><th data-en="Finger">手指</th><th data-en="Base">指根</th><th data-en="Side">侧摆</th><th data-en="Mid">第一指节</th><th data-en="Tip">指尖</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <p class="hint" id="effHint" data-en="Unit: A (drive command, not measured current), signed. Only available during a grip-bench recording with the hand connected.">单位 A（驱动量，不是实测电流），带正负号。只在握力台架连手录制时有数据。</p>
+      <p class="hint" id="tempHint" data-en="Unit: °C. Yellow at 70 and above, red at 80 and above; the firmware derates output to 70% at 85 °C and to 40% at 93 °C.">单位 °C。70 以上标黄，80 以上标红；固件在 85 °C 把出力降到 70%，93 °C 降到 40%。</p>
+    </section>
+
+    <section class="card">
+      <h2 data-en="Log">日志</h2>
+      <div id="log" aria-live="polite"></div>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+
+// ---------------- 语言 / language ----------------
+// 静态文字: 纯文本元素带 data-en(英文), 属性带 data-en-placeholder / -aria-label / -title / -alt;
+// 含排版的长段落写成 lang="zh-CN" 和 lang="en" 两份, 由 CSS 只显示当前语言。
+// 动态文字: 用 L(中文, 英文); 服务器消息用 M(r) 取 msg_en(有的话)。
+let LANG = (() => {
+  const q = new URLSearchParams(location.search).get("lang");
+  if (q) {
+    const v = q.toLowerCase().startsWith("en") ? "en" : "zh-CN";
+    try { localStorage.setItem("lang", v); } catch (e) {}
+    return v;
+  }
+  try { return localStorage.getItem("lang") === "en" ? "en" : "zh-CN"; } catch (e) { return "zh-CN"; }
+})();
+const EN = () => LANG === "en";
+const L = (zh, en) => (LANG === "en" ? en : zh);
+const M = (o, k = "msg") => (!o ? "" : LANG === "en" && o[k + "_en"] != null ? o[k + "_en"] : o[k] ?? "");
+const FINGERS = () => L(["拇指", "食指", "中指", "无名指", "小指"], ["Thumb", "Index", "Middle", "Ring", "Little"]);
+const LANG_ATTRS = ["placeholder", "aria-label", "title", "alt"];
+function applyLang() {
+  document.documentElement.lang = LANG;
+  document.title = L("主从遥操面板", "Leader–follower teleop panel");
+  for (const el of document.querySelectorAll("[data-en]")) {
+    if (el.dataset.zh == null) el.dataset.zh = el.textContent;
+    el.textContent = EN() ? el.dataset.en : el.dataset.zh;
+  }
+  for (const a of LANG_ATTRS) {
+    for (const el of document.querySelectorAll(`[data-en-${a}]`)) {
+      if (!el.hasAttribute(`data-zh-${a}`)) el.setAttribute(`data-zh-${a}`, el.getAttribute(a) || "");
+      el.setAttribute(a, el.getAttribute(EN() ? `data-en-${a}` : `data-zh-${a}`));
+    }
+  }
+  document.querySelectorAll("[name=lang]").forEach(r => { r.checked = r.value === LANG; });
+}
+function setLang(v) {
+  LANG = v === "en" ? "en" : "zh-CN";
+  try { localStorage.setItem("lang", LANG); } catch (e) {}
+  applyLang();
+  autoModeUI();
+  demoLastName = "";                      // 让上一条示教的摘要表按新语言重画
+  if (lastReview) renderReview(lastReview);
+  if (last) render(last);
+  demoList();
+}
+document.querySelectorAll("[name=lang]").forEach(r => r.onchange = () => setLang(r.value));
+// teleop 子进程报上来的几个状态词(它不经过面板翻译)
+function handStatusText(s) {
+  if (!EN() || s == null) return s;
+  if (s === "等待手套数据") return "Waiting for glove data";
+  const m = /^停更 ([\d.]+)s$/.exec(s);
+  return m ? `Stale for ${m[1]} s` : s;
+}
+function busyText(s) {
+  return EN() ? ({"使能中": "Enabling", "失能中": "Disabling"}[s] || s) : s;
+}
+const camLabel = cam => (EN() && cam.label_en) || cam.label;
+
+const STATE = {
+  PAUSED: ["已暂停", "", "从臂保位，不跟随"],
+  ALIGN:  ["并拢中", "warn", "从臂正慢速靠向主臂姿态"],
+  FOLLOW: ["跟随中", "ok", "从臂全速跟随主臂"],
+  LOST:   ["主臂失联", "bad", "主臂反馈断流，从臂保位"],
+};
+const STATE_EN = {
+  PAUSED: ["Paused", "", "Follower holding position, not following"],
+  ALIGN:  ["Aligning", "warn", "Follower moving slowly toward the leader's pose"],
+  FOLLOW: ["Following", "ok", "Follower tracking the leader at full speed"],
+  LOST:   ["Leader lost", "bad", "Leader feedback stopped; follower holding position"],
+};
+let since = 0, last = null, busy = false;
+
+async function post(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" },
+                               body: JSON.stringify(body || {}) });
+  return r.json();
+}
+function setBadge(el, text, cls) { el.textContent = text; el.className = "badge" + (cls ? " " + cls : ""); }
+function fmt(v) { return (v >= 0 ? "+" : "") + v.toFixed(2); }
+
+function renderCan(can) {
+  const box = $("canChips");
+  box.replaceChildren(...can.map(c => {
+    const s = document.createElement("span");
+    const role = c.role === "leader" ? L("主臂", "Leader") : L("从臂", "Follower");
+    const st = c.up ? L("已拉起", "up") : c.state === "missing" ? L("未找到", "not found") : L("未拉起", "down");
+    setBadge(s, `${role} ${c.name}${L("：", ": ")}${st}`, c.up ? "ok" : "bad");
+    return s;
+  }));
+  const allUp = can.every(c => c.up);
+  $("btnCan").disabled = allUp || busy;
+  $("btnCan").textContent = allUp ? L("CAN 已就绪", "CAN ready") : L("拉起 CAN", "Bring up CAN");
+  if (allUp) { $("canPwRow").hidden = true; $("canMsg").textContent = ""; }
+  return allUp;
+}
+
+function renderJoints(arm) {
+  const body = $("joints");
+  if (!arm || !arm.leader) { body.replaceChildren(); $("jointsEmpty").hidden = false; return null; }
+  $("jointsEmpty").hidden = true;
+  let gap = null;
+  const rows = arm.leader.map((q, i) => {
+    const tgt = arm.target ? arm.target[i] : null, fol = arm.follower ? arm.follower[i] : null;
+    const d = (tgt != null && fol != null) ? tgt - fol : null;
+    if (d != null) gap = Math.max(gap ?? 0, Math.abs(d));
+    const tr = document.createElement("tr");
+    const cells = [`J${i + 1}`, fmt(q), tgt == null ? "—" : fmt(tgt), fol == null ? "—" : fmt(fol),
+                   d == null ? "—" : fmt(d)];
+    cells.forEach(t => { const td = document.createElement("td"); td.textContent = t; tr.append(td); });
+    const td = document.createElement("td"); td.className = "barcell";
+    const bar = document.createElement("div"); bar.className = "bar";
+    const fill = document.createElement("i");
+    const a = d == null ? 0 : Math.abs(d);
+    fill.style.width = Math.min(100, a / 1.5 * 100) + "%";
+    fill.className = a > 0.5 ? "bad" : a > 0.1 ? "warn" : "";
+    bar.append(fill); td.append(bar); tr.append(td);
+    return tr;
+  });
+  body.replaceChildren(...rows);
+  return gap;
+}
+
+function render(s) {
+  last = s;
+  const st = s.status, arm = st && st.arm, hand = st && st.hand;
+  const canOk = renderCan(s.can);
+
+  if (s.running) setBadge($("procBadge"), L("运行中", "Running") + (s.mock ? L("（模拟）", " (mock)") : ""), "ok");
+  else if (s.exit_code != null && s.exit_code !== 0) setBadge($("procBadge"), L(`已退出（错误 ${s.exit_code}）`, `Exited (error ${s.exit_code})`), "bad");
+  else setBadge($("procBadge"), L("未启动", "Not started"), "");
+
+  const mock = $("mock").checked;
+  $("btnStart").disabled = s.running || busy || (!mock && !canOk && document.querySelector("[name=mode]:checked").value !== "hand");
+  $("btnStop").disabled = !s.running || busy;
+  document.querySelectorAll("[name=mode]").forEach(r => r.disabled = s.running);
+  $("mock").disabled = s.running;
+  $("startMsg").textContent = (!s.running && s.exit_code) ? L("程序异常退出，原因见右侧日志。", "The program exited abnormally — see the log on the right.") :
+    ($("startMsg").dataset.err || "");
+
+  // 臂状态
+  if (arm) {
+    const [name, cls, desc] = (EN() ? STATE_EN : STATE)[arm.state] || [arm.state, "", ""];
+    $("armState").textContent = name;
+    $("armState").style.color = cls ? `var(--${cls})` : "";
+    $("armDesc").textContent = desc;
+    $("mHz").innerHTML = `${arm.hz} <small>Hz</small>`;
+    $("mAge").innerHTML = arm.lead_age_ms == null ? L("无反馈", "no feedback") : `${arm.lead_age_ms.toFixed(0)} <small>ms</small>`;
+    $("mLag").innerHTML = (arm.state === "ALIGN" || arm.state === "FOLLOW") ? `${arm.lag.toFixed(3)} <small>rad</small>` : "—";
+  } else {
+    $("armState").textContent = "—"; $("armState").style.color = "";
+    $("armDesc").textContent = s.running ? (s.mode === "hand" ? L("本次只运行灵巧手", "Hand only this run") : L("正在连接机械臂…", "Connecting to the arms…")) : L("程序未运行", "Program not running");
+    for (const id of ["mHz", "mAge", "mLag"]) $(id).textContent = "—";
+  }
+  const gap = renderJoints(arm);
+  $("mGap").innerHTML = gap == null ? "—" : `${gap.toFixed(2)} <small>rad</small>`;
+
+  // 使能 / 失能
+  const working = !!(arm && arm.busy);
+  if (arm) {
+    setBadge($("enBadge"), arm.busy ? busyText(arm.busy) + "…" : arm.enabled ? L("从臂已使能", "Follower enabled") : L("从臂未使能", "Follower disabled"),
+             arm.busy ? "warn" : arm.enabled ? "ok" : "");
+    $("btnEnable").disabled = busy || working || arm.enabled;
+    $("btnDisable").disabled = busy || working || !arm.enabled;
+  } else {
+    setBadge($("enBadge"), "—", "");
+    $("btnEnable").disabled = $("btnDisable").disabled = true;
+  }
+
+  // 跟随按钮
+  const tg = $("btnToggle"), hint = $("toggleHint");
+  if (arm) {
+    tg.disabled = busy || working || (arm.state === "PAUSED" && !arm.enabled);
+    if (arm.state === "PAUSED" && !arm.enabled) {
+      tg.textContent = L("开始跟随", "Start following"); tg.className = "primary big";
+      hint.textContent = L("先使能。", "Enable first.");
+    } else if (arm.state === "PAUSED") {
+      tg.textContent = L("开始跟随", "Start following"); tg.className = "primary big";
+      hint.textContent = gap == null ? L("等待两臂关节角反馈。", "Waiting for joint feedback from both arms.") :
+        L(`从臂会先以 ${arm.align_vel} rad/s 慢速并拢到主臂姿态，约 ${(gap / arm.align_vel).toFixed(1)} 秒。请确认路径上没有障碍。`,
+          `The follower will first move slowly to the leader's pose at ${arm.align_vel} rad/s, taking about ${(gap / arm.align_vel).toFixed(1)} s. Make sure the path is clear.`);
+    } else {
+      tg.textContent = L("暂停", "Pause"); tg.className = "big";
+      hint.textContent = L("暂停后从臂停在当前位置保位。", "When paused, the follower stops and holds its current position.");
+    }
+  } else if (hand && s.running) {
+    tg.disabled = busy;
+    tg.textContent = hand.paused ? L("恢复灵巧手", "Resume hand") : L("暂停灵巧手", "Pause hand");
+    tg.className = hand.paused ? "primary big" : "big";
+    hint.textContent = L("仅手模式：启动后灵巧手直接跟随手套。", "Hand-only mode: the hand follows the glove directly once started.");
+  } else {
+    tg.disabled = true; tg.textContent = L("开始跟随", "Start following"); tg.className = "primary big";
+    hint.textContent = s.running ? L("程序正在启动…", "Program starting…") : L("先启动程序。", "Start the program first.");
+  }
+
+  // 手
+  if (hand) {
+    const ok = hand.status === "OK";
+    setBadge($("handBadge"), hand.paused ? L("已暂停", "Paused") : ok ? L("正常", "OK") : handStatusText(hand.status), hand.paused ? "" : ok ? "ok" : "warn");
+    $("handDesc").textContent = L(`${hand.side === "left" ? "左手" : "右手"} · 已下发 ${hand.frames} 帧`,
+                                  `${hand.side === "left" ? "Left hand" : "Right hand"} · ${hand.frames} frames sent`);
+  } else {
+    setBadge($("handBadge"), s.running && s.mode !== "arm" ? L("启动中", "Starting") : L("未启用", "Not active"), "");
+    $("handDesc").textContent = "";
+  }
+
+  renderCam(s.cam || { running: false });
+  renderBench(s.bench || {});
+  renderDemo(s.demo || {}, s);
+  renderTemp(s.hand_temp);
+  renderEffort(s.bench || {});
+
+  // 日志
+  if (s.log.length) {
+    const box = $("log"), stick = box.scrollTop + box.clientHeight >= box.scrollHeight - 30;
+    for (const e of s.log) {
+      if (e.seq <= since) continue;          // 切换语言时会用旧状态重画一次, 别把日志再追加一遍
+      const div = document.createElement("div");
+      const t = document.createElement("span"); t.className = "t"; t.textContent = e.t + "  ";
+      const l = document.createElement("span"); l.textContent = e.line;
+      if (/❌|⚠|Error|Traceback|错误/.test(e.line)) l.className = "w";
+      div.append(t, l); box.append(div);
+      since = Math.max(since, e.seq);
+    }
+    while (box.childElementCount > 400) box.firstElementChild.remove();
+    if (stick) box.scrollTop = box.scrollHeight;
+  }
+}
+
+// ---------------- 握力台架 ----------------
+let roiPts = [], snapSize = null, benchRunning = false, snapping = false, snapTried = false, training = false;
+const NS = "http://www.w3.org/2000/svg";
+function drawRoi() {
+  const svg = $("snapSvg");
+  svg.replaceChildren();
+  if (!snapSize) return;
+  svg.setAttribute("viewBox", `0 0 ${snapSize[0]} ${snapSize[1]}`);
+  if (roiPts.length > 1) {
+    const poly = document.createElementNS(NS, roiPts.length === 4 ? "polygon" : "polyline");
+    poly.setAttribute("points", roiPts.map(p => p.join(",")).join(" "));
+    poly.setAttribute("fill", "none"); poly.setAttribute("stroke", "#3dff7a");
+    poly.setAttribute("stroke-width", "2"); poly.setAttribute("vector-effect", "non-scaling-stroke");
+    svg.append(poly);
+  }
+  roiPts.forEach((p, i) => {
+    const c = document.createElementNS(NS, "circle");
+    c.setAttribute("cx", p[0]); c.setAttribute("cy", p[1]); c.setAttribute("r", snapSize[0] / 260);
+    c.setAttribute("fill", i === 0 ? "#ffd23d" : "#3dff7a");
+    svg.append(c);
+  });
+}
+function showRoiResult(r) {
+  if (r.w) snapSize = [r.w, r.h];
+  if (r.corners) roiPts = r.corners.map(p => [p[0], p[1]]);
+  drawRoi();
+  const has = !!r.corners && r.text != null;
+  $("roiOut").hidden = !has;
+  $("btnRedo").hidden = !snapSize;
+  $("btnZoom").hidden = !snapSize;
+  if (has) {
+    $("roiImg").src = "/bench/roi.jpg?t=" + Date.now();
+    $("roiText").textContent = r.text === "" ? L("认不出", "unreadable") : r.text;
+    $("roiText").style.color = r.value == null ? "var(--bad)" : "var(--ok)";
+  }
+}
+function renderTemp(h) {
+  const body = $("tempTable").tBodies[0], names = FINGERS();
+  if (!h || !h.temps) {
+    setBadge($("tempBadge"), L("无数据", "No data"), "");
+    body.replaceChildren();
+    $("tempHint").textContent = L("读不到温度：手没接、没上电，或正被别的程序占用。",
+                                  "No temperature reading: the hand isn't connected, isn't powered, or is in use by another program.");
+    return;
+  }
+  const max = Math.max(...h.temps.flat());
+  setBadge($("tempBadge"), L(`最高 ${max.toFixed(0)} °C · ${h.source}`, `max ${max.toFixed(0)} °C · ${M(h, "source")}`), max >= 80 ? "bad" : max >= 70 ? "warn" : "ok");
+  $("tempHint").textContent = L("单位 °C。70 以上标黄，80 以上标红；固件在 85 °C 把出力降到 70%，93 °C 降到 40%。",
+                                "Unit: °C. Yellow at 70 and above, red at 80 and above; the firmware derates output to 70% at 85 °C and to 40% at 93 °C.")
+    + (h.age > 8 ? L(`（数据是 ${h.age.toFixed(0)} 秒前的）`, ` (data is ${h.age.toFixed(0)} s old)`) : "");
+  body.replaceChildren(...h.temps.map((row, f) => {
+    const tr = document.createElement("tr"), th = document.createElement("td");
+    th.textContent = names[f];
+    tr.append(th, ...row.map(v => {
+      const td = document.createElement("td");
+      td.textContent = v.toFixed(1) + (v >= 80 ? " ▲▲" : v >= 70 ? " ▲" : "");
+      if (v >= 70) { td.style.color = v >= 80 ? "var(--bad)" : "var(--warn)"; td.style.fontWeight = "700"; }
+      return td;
+    }));
+    return tr;
+  }));
+}
+function renderEffort(b) {
+  const st = b.running ? b.status : null, body = $("effTable").tBodies[0];
+  const names = FINGERS();
+  if (!st || !st.effort) {
+    setBadge($("effBadge"), b.running ? L("本次不连手", "No hand this run") : L("未录制", "Not recording"), "");
+    body.replaceChildren();
+    $("effHint").textContent = L("单位 A（驱动量，不是实测电流），带正负号。只在握力台架连手录制时有数据。",
+                                 "Unit: A (drive command, not measured current), signed. Only available during a grip-bench recording with the hand connected.");
+    return;
+  }
+  const lim = st.effort_limit || 1, sum = st.effort_sum, peak = Math.max(...st.effort.map(Math.abs));
+  setBadge($("effBadge"), L(`总和 ${sum.toFixed(2)} / 红线 8 · 单关节最大 ${peak.toFixed(2)} / 上限 ${lim}`,
+                            `sum ${sum.toFixed(2)} / red line 8 · joint max ${peak.toFixed(2)} / limit ${lim}`),
+    sum >= 7.6 || peak >= 0.97 * lim ? "bad" : sum >= 6 || peak >= 0.8 * lim ? "warn" : "ok");
+  $("effHint").textContent = L(`单位 A（驱动量，不是实测电流），带正负号。到单关节上限 ${lim} A 的 80% 标黄、97% 标红。`,
+                               `Unit: A (drive command, not measured current), signed. Yellow at 80% and red at 97% of the ${lim} A per-joint limit.`);
+  body.replaceChildren(...names.map((n, f) => {
+    const tr = document.createElement("tr"), th = document.createElement("td");
+    th.textContent = n;
+    tr.append(th, ...st.effort.slice(4 * f, 4 * f + 4).map(v => {
+      const td = document.createElement("td"), a = Math.abs(v);
+      td.textContent = (v >= 0 ? "+" : "−") + a.toFixed(2) + (a >= 0.97 * lim ? " ▲▲" : a >= 0.8 * lim ? " ▲" : "");
+      if (a >= 0.8 * lim) { td.style.color = a >= 0.97 * lim ? "var(--bad)" : "var(--warn)"; td.style.fontWeight = "700"; }
+      return td;
+    }));
+    return tr;
+  }));
+}
+function renderBench(b) {
+  benchRunning = !!b.running;
+  const st = b.status;
+  setBadge($("bnBadge"), b.running ? L("录制中", "Recording") : (b.exit_code ? L("异常退出", "Exited abnormally") : L("未录制", "Not recording")),
+           b.running ? "bad" : (b.exit_code ? "bad" : ""));
+  setBadge($("roiBadge"), b.roi_set ? L("已标定", "Calibrated") : L("未标定", "Not calibrated"), b.roi_set ? "ok" : "warn");
+  $("btnBench").textContent = b.running ? L("停止录制", "Stop recording") : L("开始录制", "Start recording");
+  $("btnBench").className = b.running ? "danger" : "primary";
+  $("btnBench").disabled = busy || (!b.running && !b.roi_set);
+  $("btnHome").disabled = busy || b.running;
+  $("btnJogMinus").disabled = $("btnJogPlus").disabled = busy || b.running;
+  $("btnPoseCap").disabled = $("btnPoseGo").disabled = busy || b.running;
+  $("btnSnap").disabled = busy || b.running;
+  $("btnSnap").textContent = snapping ? L("拍照中…", "Capturing…") : snapTried ? L("重新拍一张", "Retake snapshot") : L("拍一张 ZED 画面", "Take a ZED snapshot");
+  $("btnZoom").textContent = $("snapWrap").classList.contains("zoom") ? L("缩小", "Zoom out") : L("放大", "Zoom in");
+  setBadge($("trainBadge"), b.trained ? L(`已训练（${b.trained.cells} 位）`, `Trained (${b.trained.cells} digits)`) : L("未训练", "Not trained"), b.trained ? "ok" : "warn");
+  $("btnTrain").disabled = busy || b.running || !b.roi_set || !b.has_run;
+  $("btnTrain").textContent = training ? L("训练中…", "Training…") : L("用最近一段录制训练", "Train on latest recording");
+  $("btnReview").disabled = busy || b.running;
+  document.querySelectorAll("[name=bmode]").forEach(r => r.disabled = b.running);
+  document.querySelectorAll("[name=drive]").forEach(r => r.disabled = b.running);
+  $("bnDur").disabled = b.running;
+  const isAuto = document.querySelector("[name=drive]:checked").value === "auto";
+  $("autoBox").hidden = !isAuto;
+  for (const id of ["autoFinger", "autoJoints", "autoMode", "autoLevels", "autoEffLevels", "autoHold", "autoCycles", "autoVal", "autoDir", "autoSum", "autoTmax", "autoLim"]) $(id).disabled = b.running;
+  $("autoState").textContent = b.running && st && st.auto ? L("自动: ", "Auto: ") + M(st, "auto") : "";
+  for (const id of ["calUnit", "calZero", "calPose", "calContact", "calPitch", "calRoll", "calForceRange", "calPosRange"]) $(id).disabled = b.running;
+  const cal = (st && st.calibration) || (b.done && b.done.calibration) || {};
+  const active = b.running && cal.active;
+  $("btnSegStart").disabled = busy || !b.running || !st || !!active || st.scale_unit === "unknown";
+  $("btnSegEnd").disabled = busy || !b.running || !active;
+  for (const id of ["segCycle", "segPhase", "segSplit"]) $(id).disabled = !!active;
+  setBadge($("segBadge"), active ? L(`记录第 ${active.id} 段中`, `Recording segment ${active.id}`)
+                                 : L(`已存 ${cal.count || 0} 段 / 候选 ${cal.candidates || 0}`, `${cal.count || 0} saved / ${cal.candidates || 0} candidates`), active ? "warn" : "");
+  $("segResults").replaceChildren(...(cal.recent || []).map(r => {
+    const row = document.createElement("div");
+    row.textContent = L(
+      `第 ${r.id} 段 · 循环 ${r.cycle} · ${r.duration_s.toFixed(1)}秒 · ${r.force_mean_n == null ? "无有效力" : r.force_mean_n.toFixed(3) + " N"} · ${r.quality === "candidate" ? "候选，待人工核对" : "需复查：" + r.reasons}`,
+      `Segment ${r.id} · cycle ${r.cycle} · ${r.duration_s.toFixed(1)} s · ${r.force_mean_n == null ? "no valid force" : r.force_mean_n.toFixed(3) + " N"} · ${r.quality === "candidate" ? "candidate, needs manual check" : "needs review: " + r.reasons}`);
+    return row;
+  }));
+  if (st) {
+    $("bT").innerHTML = `${st.elapsed.toFixed(1)} <small>${L("秒", "s")}${st.duration ? " / " + st.duration : ""}</small>`;
+    $("bF").innerHTML = `${st.frames} <small>/ ${st.dropped}</small>`;
+    $("bS").textContent = st.value == null ? L("认不出", "unreadable") : `${st.text} ${st.scale_unit === "unknown" ? L("（单位未设）", "(unit not set)") : st.scale_unit || ""}` + (st.force_n == null ? "" : ` → ${st.force_n.toFixed(3)} N`);
+    $("bS").style.color = st.value == null ? "var(--bad)" : "";
+    $("bE").innerHTML = st.effort_sum == null ? "—" : `${st.effort_sum.toFixed(2)} <small>/ ${st.effort_max.toFixed(2)} A</small>`;
+  } else if (!b.running) {
+    for (const id of ["bT", "bF", "bS", "bE"]) { $(id).textContent = "—"; $(id).style.color = ""; }
+  }
+  if (b.running) {
+    $("bnDone").textContent = L("录制中。停止后会整理数据，可能要等几秒。", "Recording. After stopping, the data is post-processed — this can take a few seconds.");
+  } else if (b.done) {
+    const d = b.done;
+    $("bnDone").textContent = L(
+      `上次录制：${d.duration} 秒，${d.frames} 帧（${d.fps} 帧/秒，丢 ${d.dropped} 帧），` +
+      `读数认出 ${d.read_ok} 帧、通过识别筛选 ${d.read_stable ?? "?"} 帧` + (d.effort_hz ? `，effort 轮询 ${d.effort_hz} Hz` : "，未连手，不能标定 effort 与力") + (d.read_ok === 0 ? "。没有有效读数，请先复查显示屏框选和数字识别" : "") + `。数据在 ${d.out}`,
+      `Last recording: ${d.duration} s, ${d.frames} frames (${d.fps} fps, ${d.dropped} dropped); ` +
+      `reading recognized in ${d.read_ok} frames, ${d.read_stable ?? "?"} passed the recognition filter` + (d.effort_hz ? `; effort polled at ${d.effort_hz} Hz` : "; hand not connected, so effort can't be calibrated against force") + (d.read_ok === 0 ? ". No valid readings — check the display box and digit recognition first" : "") + `. Data in ${d.out}`);
+  } else if (b.exit_code) {
+    $("bnDone").textContent = L("录制程序异常退出，原因见下方日志。", "The recording program exited abnormally — see the log below.");
+  }
+}
+
+let camOn = false, zoomShown = "";
+async function zoomApply() {
+  const r = await post("/api/cam_view", {name: $("zoomCam").value, zoom: $("zoomZ").value, cx: $("zoomX").value, cy: $("zoomY").value,
+    trim: ["trimL", "trimT", "trimR", "trimB"].map(id => (+$(id).value || 0) / 100)});
+  $("zoomMsg").textContent = r.ok ? L("已保存", "Saved") : M(r);
+  $("zoomMsg").style.color = r.ok ? "var(--ok)" : "";
+}
+function renderCam(c) {
+  const on = !!c.running;
+  $("btnCam").textContent = on ? L("关闭摄像头", "Turn cameras off") : L("开启摄像头", "Turn cameras on");
+  $("btnCam").disabled = busy || !!c.missing;
+  $("camBody").hidden = !on;
+  $("camOffHint").hidden = on;
+  if (c.missing) $("camOffHint").textContent = L("config.json 里没有 cameras 配置。", "There is no cameras section in config.json.");
+  if (on !== camOn || (on && $("camTiles").children.length !== c.cams.length)) {   // 开/关时建好或撤掉各路预览
+    camOn = on;
+    $("camTiles").replaceChildren(...(on ? c.cams : []).map(cam => {
+      const tile = document.createElement("div"), fig = document.createElement("figure"), view = document.createElement("div"),
+        cap = document.createElement("figcaption"), name = document.createElement("b"), badge = document.createElement("span"), nums = document.createElement("span");
+      tile.className = "cam"; view.className = "view"; badge.className = "badge"; nums.className = "nums";
+      const img = document.createElement("img");
+      img.id = "ci_" + cam.name; img.src = `/cam/${cam.name}.mjpg?t=${Date.now()}`;
+      view.append(img); name.id = "cl_" + cam.name; badge.id = "cb_" + cam.name; nums.id = "cn_" + cam.name;
+      cap.append(name, badge, nums); fig.append(view, cap); tile.append(fig);
+      return tile;
+    }));
+  }
+  if (on && $("zoomCam").children.length !== c.cams.length) {
+    $("zoomCam").replaceChildren(...c.cams.map(cam => { const o = document.createElement("option"); o.value = cam.name; return o; }));
+    if (c.cams.some(cam => cam.name === "global2")) $("zoomCam").value = "global2";
+    zoomShown = "";
+  }
+  if (on) {
+    for (const o of $("zoomCam").options) { const cam = c.cams.find(x => x.name === o.value); if (cam) o.textContent = camLabel(cam); }
+    const cur = c.cams.find(cam => cam.name === $("zoomCam").value);
+    if (cur && zoomShown !== cur.name && !["zoomZ", "trimL", "trimT", "trimR", "trimB"].includes(document.activeElement && document.activeElement.id)) {     // 只在换相机时回填, 不打断正在拖的滑块
+      zoomShown = cur.name;
+      $("zoomZ").value = cur.zoom; $("zoomX").value = cur.zoom_center[0]; $("zoomY").value = cur.zoom_center[1];
+      ["trimL", "trimT", "trimR", "trimB"].forEach((id, i) => { $(id).value = +((cur.trim || [0, 0, 0, 0])[i] * 100).toFixed(1); });
+    }
+  }
+  if (!on) return;
+  const V = EN()
+    ? { ok: ["In sync", "ok"], bad: ["Out of sync", "bad"], partial: ["Mostly in sync", "warn"], unknown: ["Can't tell", "bad"], warmup: ["Checking…", ""] }
+    : { ok: ["同步", "ok"], bad: ["不同步", "bad"], partial: ["基本同步", "warn"], unknown: ["无法判断", "bad"], warmup: ["检测中…", ""] };
+  const [text, cls] = V[c.verdict] || ["—", ""];
+  $("syncVerdict").textContent = text;
+  $("syncVerdict").style.color = cls ? `var(--${cls})` : "";
+  $("syncReason").textContent = M(c, "reason");
+  $("sTol").innerHTML = `${c.tol_ms.toFixed(0)} <small>ms</small>`;
+  const prs = c.pairs || [], withPair = prs.filter(p => p.pair), withLag = prs.filter(p => p.lag && p.lag.ms != null);
+  const wp = withPair.reduce((m, p) => !m || p.pair.p95_ms > m.pair.p95_ms ? p : m, null);
+  const wl = withLag.reduce((m, p) => !m || Math.abs(p.lag.ms) > Math.abs(m.lag.ms) ? p : m, null);
+  $("sPair").innerHTML = wp ? `${wp.pair.p95_ms.toFixed(0)} <small>ms${L(`（最大 ${wp.pair.max_ms.toFixed(0)}）`, ` (max ${wp.pair.max_ms.toFixed(0)})`)}</small>` : "—";
+  $("sLag").innerHTML = wl ? `${wl.lag.ms > 0 ? "+" : ""}${wl.lag.ms.toFixed(0)} <small>ms${withLag.length < prs.length ? L("（有的组未测出）", " (some pairs not measured)") : ""}</small>` : `<small>${L("未测出", "not measured")}</small>`;
+  $("camPairs").replaceChildren(...prs.map(p => {
+    const tr = document.createElement("tr"), a = document.createElement("td"), b = document.createElement("td");
+    a.textContent = `${M(p, "a")} ↔ ${M(p, "b")}`;
+    const pairTxt = p.pair ? p.pair.p95_ms.toFixed(0) + " ms" : "—";
+    const lagTxt = p.lag && p.lag.ms != null ? (p.lag.ms > 0 ? "+" : "") + p.lag.ms.toFixed(0) + " ms" : L("未测出", "not measured");
+    b.textContent = L(`时间戳配对偏差 ${pairTxt}，画面内容延迟 ${lagTxt}`, `timestamp pairing offset ${pairTxt}, image content lag ${lagTxt}`);
+    tr.append(a, b); return tr;
+  }));
+  for (const cam of c.cams) {
+    const b = "cb_" + cam.name, n = "cn_" + cam.name;
+    if (!$(b)) continue;
+    $("cl_" + cam.name).textContent = camLabel(cam);
+    $("ci_" + cam.name).alt = L(cam.label + "摄像头画面", camLabel(cam) + " camera view");
+    if (cam.ok) {
+      const low = cam.fps < 0.9 * cam.fps_nominal || cam.drops > 0;
+      setBadge($(b), low ? L("掉帧", "Dropping frames") : L("正常", "OK"), low ? "warn" : "ok");
+      $(n).textContent = L(`${cam.width}×${cam.height} · ${cam.fps.toFixed(1)} 帧/秒 · 抖动 ${cam.jitter_ms.toFixed(1)} ms · 丢 ${cam.drops} 帧`,
+                           `${cam.width}×${cam.height} · ${cam.fps.toFixed(1)} fps · jitter ${cam.jitter_ms.toFixed(1)} ms · ${cam.drops} dropped`);
+    } else {
+      setBadge($(b), L("无画面", "No image"), "bad");
+      $(n).textContent = M(cam, "error");
+    }
+  }
+}
+
+async function poll() {
+  try {
+    const r = await fetch("/api/state?since=" + since, { cache: "no-store" });
+    render(await r.json());
+    setBadge($("conn"), L("面板已连接", "Panel connected"), "ok");
+  } catch (e) {
+    setBadge($("conn"), L("面板服务断开", "Panel server disconnected"), "bad");
+  }
+}
+
+async function act(fn) {
+  busy = true; if (last) render(last);
+  try { return await fn(); }
+  catch (e) { return { ok: false, msg: "请求失败：面板服务没有响应", msg_en: "Request failed: the panel server isn't responding" }; }
+  finally { busy = false; poll(); }
+}
+
+$("btnCan").onclick = async () => {
+  $("canMsg").textContent = "";
+  const r = await act(() => post("/api/can_up", { password: $("canPw").value }));
+  $("canPw").value = "";
+  if (!r.ok) {
+    $("canMsg").textContent = M(r);
+    if (/密码/.test(r.msg)) { $("canPwRow").hidden = false; $("canPw").focus(); }
+  }
+};
+$("canPw").onkeydown = e => { if (e.key === "Enter") $("btnCan").click(); };
+$("btnStart").onclick = async () => {
+  const mode = document.querySelector("[name=mode]:checked").value;
+  const r = await act(() => post("/api/start", { mode, mock: $("mock").checked }));
+  $("startMsg").dataset.err = r.ok ? "" : M(r);
+};
+$("btnStop").onclick = () => act(() => post("/api/stop"));
+$("btnToggle").onclick = () => act(() => post("/api/toggle"));
+$("btnEnable").onclick = () => act(() => post("/api/enable"));
+$("btnDisable").onclick = () => {
+  if (confirm(L("失能后从臂关节断力，会在重力下下落。请先扶住从臂。确定失能？",
+                "Disabling cuts the follower's joint torque — it will drop under gravity. Support the follower arm first. Disable now?")))
+    act(() => post("/api/disable"));
+};
+$("btnSnap").onclick = async () => {
+  $("snapMsg").textContent = "";
+  snapping = true;
+  const r = await act(() => post("/api/bench/snapshot", { mode: document.querySelector("[name=bmode]:checked").value }));
+  snapping = false; snapTried = true;
+  if (last) render(last);
+  if (!r.ok) { $("snapMsg").textContent = M(r); return; }
+  $("snapImg").src = "/bench/snapshot.jpg?t=" + Date.now();
+  $("snapWrap").hidden = false;
+  roiPts = [];
+  showRoiResult(r);
+};
+$("btnZoom").onclick = () => {
+  const z = $("snapWrap").classList.toggle("zoom");
+  $("btnZoom").textContent = z ? L("缩小", "Zoom out") : L("放大", "Zoom in");
+};
+$("btnRedo").onclick = () => { roiPts = []; drawRoi(); $("roiOut").hidden = true; };
+$("snapSvg").onclick = async e => {
+  if (!snapSize || roiPts.length >= 4 || benchRunning) return;
+  const rc = $("snapSvg").getBoundingClientRect();
+  roiPts.push([(e.clientX - rc.left) / rc.width * snapSize[0], (e.clientY - rc.top) / rc.height * snapSize[1]]);
+  drawRoi();
+  if (roiPts.length === 4) {
+    const r = await act(() => post("/api/bench/roi", { corners: roiPts, digits: $("bnDigits").value, decimals: $("bnDec").value }));
+    if (r.ok) showRoiResult(r); else $("snapMsg").textContent = M(r);
+  }
+};
+for (const [id, sign] of [["btnJogMinus", -1], ["btnJogPlus", 1]]) {
+  $(id).onclick = async () => {
+    $("jogMsg").textContent = L("正在转动…", "Moving…");
+    $("jogMsg").style.color = "";
+    const r = await act(() => post("/api/hand/jog", {finger: $("jogFinger").value, joint: $("jogJoint").value,
+      delta: sign * Number($("jogStep").value)}));
+    $("jogMsg").textContent = M(r);
+    $("jogMsg").style.color = r.ok ? "var(--ok)" : "";
+  };
+}
+for (const [id, action] of [["btnPoseCap", "capture"], ["btnPoseGo", "goto"]]) {
+  $(id).onclick = async () => {
+    const sec = Number($("poseSec").value);
+    let left = sec;
+    const following = () => L(`手套带动中，约 ${left} 秒后定住…`, `Following the glove — freezing in about ${left} s…`);
+    $("poseMsg").style.color = "";
+    $("poseMsg").textContent = action === "capture" ? following() : L("正在走到保存的姿态…", "Moving to the saved pose…");
+    const tick = action === "capture" ? setInterval(() => {
+      left = Math.max(0, left - 1);
+      $("poseMsg").textContent = left ? following() : L("正在定住并保存…", "Freezing and saving…");
+    }, 1000) : null;
+    const r = await act(() => post("/api/hand/pose", {action, seconds: sec}));
+    if (tick) clearInterval(tick);
+    $("poseMsg").textContent = M(r);
+    $("poseMsg").style.color = r.ok ? "var(--ok)" : "";
+  };
+}
+$("btnHome").onclick = async () => {
+  $("bnMsg").textContent = L("手正在张开…", "Opening the hand…");
+  const r = await act(() => post("/api/hand/home"));
+  $("bnMsg").textContent = M(r);
+  $("bnMsg").style.color = r.ok ? "var(--ok)" : "";
+};
+function autoModeUI() {
+  const eff = $("autoMode").value === "effort";
+  $("autoEffBox").hidden = !eff; $("autoLevBox").hidden = eff; $("autoValBox").hidden = eff;
+  $("autoCyclesLbl").textContent = eff ? L("重复次数", "Repeats") : L("拟合循环", "Fit cycles");
+}
+$("autoMode").onchange = () => {
+  const eff = $("autoMode").value === "effort";
+  autoModeUI();
+  $("autoCycles").value = eff ? 5 : 3; $("autoVal").value = eff ? 0 : 1;
+};
+function reviewLevels(r) {
+  const lv = r.levels, u = lv.unit;
+  const head = EN()
+    ? ["Phase", "Level A", "Valid / tries", `Mean ${u}`, "Std dev", "Min", "Max", "Mean N", "Max spread N", "Distinct from level below"]
+    : ["阶段", "档位 A", "有效次数", `均值 ${u}`, "标准差", "最小", "最大", "均值 N", "最大差 N", "和下一档分得开"];
+  const fx = (v, n = 1) => v == null ? "–" : v.toFixed(n);
+  const body = lv.table.map(t => [t.phase === "loading" ? L("加载", "Loading") : L("卸载", "Unloading"), String(t.level), `${t.n} / ${t.attempts}`, fx(t.mean), fx(t.std), fx(t.min), fx(t.max),
+    fx(t.mean_N, 2), fx(t.spread_N, 2), t.separated == null ? "–" : (t.separated ? L("是", "Yes") : L("否（和低一档重叠）", "No (overlaps the level below)"))]);
+  $("revTable").replaceChildren(...[head, ...body].map((cells, i) => {
+    const tr = document.createElement("tr");
+    for (const c of cells) { const td = document.createElement(i ? "td" : "th"); td.textContent = c; tr.append(td); }
+    return tr;
+  }));
+}
+let lastReview = null;
+function renderReview(r) {
+  $("revMsg").textContent = (r.run ? r.run + L("：", ": ") : "") + M(r);
+  $("revOut").hidden = !r.ok;
+  setBadge($("revBadge"), r.ok ? L("已复核", "Reviewed") : L("未复核", "Not reviewed"), r.ok ? "ok" : "");
+  if (!r.ok) return;
+  if (r.kind === "levels") return reviewLevels(r);
+  const f = r.fit, m = r.best, u = f.unit, sep = L("、", ", "), rows = [
+    [L("拟合 / 验证循环", "Fit / validation cycles"), `${f.cycles_fit.join(sep)} / ${f.cycles_validation.join(sep) || L("无", "none")}`],
+    [L("读数范围", "Reading range"), `${f.reading_range[0].toFixed(0)} – ${f.reading_range[1].toFixed(0)} ${u}` + L(`（${f.samples_fit} 帧）`, ` (${f.samples_fit} frames)`)],
+    [L("决定系数 R²", "Coefficient of determination R²"), m.r2_fit.toFixed(3)],
+    [L("各关节 effort 与力的相关系数", "Effort–force correlation per joint"), Object.entries(f.pearson_r).map(([k, v]) => `${k === "sum" ? L("总和", "sum") : L("关节 ", "joint ") + k.slice(1)} ${v.toFixed(2)}`).join(L("，", ", "))],
+    [L("拟合误差", "Fit error"), `${m.rmse_fit.toFixed(1)} ${u} = ${m.rmse_fit_N.toFixed(3)} N`],
+    [L("独立验证误差", "Validation error"), m.rmse_validation == null ? L("无验证循环", "no validation cycles") : `${m.rmse_validation.toFixed(1)} ${u} = ${m.rmse_validation_N.toFixed(3)} N`],
+    [L("公式", "Formula"), `${L("读数", "reading")} ≈ ${m.coef_per_A.map((c, i) => c.toFixed(0) + " × E" + (f.best_model === "sum" ? L("和", "sum") : f.joints[i])).join(" + ")} ${m.intercept >= 0 ? "+" : "−"} ${Math.abs(m.intercept).toFixed(0)}`
+      + L(`（${u}，E 为加力过程中的最大 effort，单位 A）`, ` (${u}; E = peak effort while loading, in A)`)],
+    [L("秤显示延迟", "Scale display lag"), `${f.display_lag_s} ${L("秒", "s")}`]];
+  $("revTable").replaceChildren(...rows.map(([k, v]) => {
+    const tr = document.createElement("tr"), a = document.createElement("td"), b = document.createElement("td");
+    a.textContent = k; b.textContent = v; tr.append(a, b); return tr;
+  }));
+}
+$("btnReview").onclick = async () => {
+  $("revMsg").textContent = L("正在画图和拟合，约十几秒…", "Plotting and fitting — about 10–20 s…");
+  $("revMsg").style.color = "";
+  const r = await act(() => post("/api/bench/review"));
+  lastReview = r;
+  if (r.ok) {
+    const bust = "?t=" + Date.now();
+    $("revFit").src = r.has_png ? "/bench/review/fit.png" + bust : "";
+    $("revOcr").src = r.has_ocr ? "/bench/review/ocr.jpg" + bust : "";
+  }
+  renderReview(r);
+};
+$("btnTrain").onclick = async () => {
+  $("trainMsg").textContent = "";
+  training = true;
+  const r = await act(() => post("/api/bench/train"));
+  training = false;
+  if (last) render(last);
+  $("trainMsg").textContent = M(r);
+  $("trainMsg").style.color = r.ok ? "var(--ok)" : "";
+};
+$("btnBench").onclick = async () => {
+  $("bnMsg").textContent = "";
+  $("bnMsg").style.color = "";
+  const r = benchRunning
+    ? await act(() => post("/api/bench/stop"))
+    : await act(() => post("/api/bench/start", {
+        drive: document.querySelector("[name=drive]:checked").value, duration: $("bnDur").value,
+        calibration: {unit: $("calUnit").value, zero: $("calZero").value,
+          pose: $("calPose").value, contact: $("calContact").value,
+          hand_pitch_deg: $("calPitch").value, hand_roll_deg: $("calRoll").value,
+          force_range_n: $("calForceRange").value, position_range_rad: $("calPosRange").value},
+        auto: {finger: $("autoFinger").value, joints: $("autoJoints").value, mode: $("autoMode").value, levels: $("autoLevels").value, effort_levels: $("autoEffLevels").value,
+          hold_s: $("autoMode").value === "effort" ? $("autoHold").value : "", cycles: $("autoCycles").value,
+          val_cycles: $("autoVal").value, direction: $("autoDir").value, max_effort_sum: $("autoSum").value, max_temp: $("autoTmax").value, effort_limit: $("autoLim").value} }));
+  if (!r.ok) $("bnMsg").textContent = M(r);
+};
+for (const [id, action] of [["btnSegStart", "start"], ["btnSegEnd", "end"]]) {
+  $(id).onclick = async () => {
+    const r = await act(() => post("/api/bench/segment", {action, cycle: $("segCycle").value,
+      phase: $("segPhase").value, split: $("segSplit").value}));
+    $("segMsg").textContent = r.ok ? L("标记已发送，等待记录状态更新。", "Mark sent; waiting for the recording status to update.") : M(r);
+  };
+}
+let demoRec = false, demoLastName = "";
+function renderDemo(d, s) {
+  demoRec = !!d.recording;
+  $("btnDemo").textContent = demoRec ? L("停止并保存", "Stop and save") : L("开始录一条", "Record one");
+  $("btnDemo").disabled = busy || (!demoRec && !s.running);
+  $("demoTask").disabled = demoRec;
+  setBadge($("demoBadge"), demoRec ? L("录制中", "Recording") : L(`已有 ${d.count || 0} 条`, `${d.count || 0} saved`), demoRec ? "bad" : "");
+  $("demoLive").textContent = demoRec
+    ? L(`${d.name} · ${d.elapsed.toFixed(0)} 秒 · ` + Object.entries(d.cams || {}).map(([n, c]) => `${n} ${c.frames} 帧${c.dropped ? "（丢 " + c.dropped + "）" : ""}`).join(" · ") + ` · 状态 ${d.state_rows ?? "—"} 行`,
+        `${d.name} · ${d.elapsed.toFixed(0)} s · ` + Object.entries(d.cams || {}).map(([n, c]) => `${n} ${c.frames} frames${c.dropped ? " (" + c.dropped + " dropped)" : ""}`).join(" · ") + ` · state ${d.state_rows ?? "—"} rows`)
+    : (!s.running ? L("遥操作没在运行，先在第 2 步启动。", "Teleop isn't running — start it in step 2 first.") : "");
+  $("demoLive").style.color = demoRec ? "var(--ok)" : "";
+  const Ld = d.last;
+  $("demoLast").hidden = demoRec || !Ld;
+  if (Ld && Ld.name !== demoLastName) {
+    demoLastName = Ld.name;
+    const rows = [[L("上一条", "Last"), Ld.name + (Ld.task ? L("（" + Ld.task + "）", " (" + Ld.task + ")") : "")],
+      [L("时长 / 大小", "Duration / size"), L(`${Ld.duration_s} 秒 / ${Ld.size_mb} MB`, `${Ld.duration_s} s / ${Ld.size_mb} MB`)],
+      ...Ld.cameras.map(c => [camLabel(c), c.error ? L("出错：", "Error: ") + c.error
+        : L(`${c.width}×${c.height} · ${c.frames} 帧 · 实际 ${c.fps_actual ?? "—"} 帧/秒 · 丢 ${c.dropped} 帧`,
+            `${c.width}×${c.height} · ${c.frames} frames · actual ${c.fps_actual ?? "—"} fps · ${c.dropped} dropped`)]),
+      [L("状态表", "State table"), Ld.state_rows == null ? L("没有（遥操作已退出？）", "none (did teleop exit?)") : L(`${Ld.state_rows} 行 · ${Ld.state_hz ?? "—"} 次/秒`, `${Ld.state_rows} rows · ${Ld.state_hz ?? "—"} Hz`)]];
+    if (Ld.note) rows.push([L("备注", "Note"), M(Ld, "note")]);
+    $("demoTable").replaceChildren(...rows.map(([k, v]) => {
+      const tr = document.createElement("tr"), a = document.createElement("td"), b = document.createElement("td");
+      a.textContent = k; b.textContent = v; tr.append(a, b); return tr;
+    }));
+  }
+  if (!Ld) demoLastName = "";
+  const key = `${d.count}|${demoRec}`;          // 条数变了或刚录完: 刷新回看列表, 并选中最新一条
+  if (key !== demoListKey) {
+    const first = !demoListKey; demoListKey = key;
+    if (!first) demoList(Ld && !demoRec ? Ld.name : "");
+  }
+  if (demoRec && !$("demoVideo").paused) $("demoVideo").pause();
+}
+let demoListKey = "";
+async function demoList(pick) {
+  let r;
+  try { r = await (await fetch("/api/demo/list", {cache: "no-store"})).json(); } catch (e) { return; }
+  const sel = $("demoPick"), keep = pick || sel.value;
+  sel.replaceChildren(...r.episodes.map(e => {
+    const o = document.createElement("option");
+    o.value = e.name; o.textContent = `${e.name.slice(5)} · ${e.duration_s ?? "?"} ${L("秒", "s")}${e.task ? " · " + e.task : ""}`;
+    return o;
+  }));
+  if (r.episodes.some(e => e.name === keep)) sel.value = keep;
+  $("btnDemoPlay").disabled = !r.episodes.length;
+}
+async function demoPlay() {
+  const name = $("demoPick").value;
+  if (!name) return;
+  $("demoPlayMsg").textContent = L("正在准备回看视频（第一次要几秒）…", "Preparing the review video (takes a few seconds the first time)…"); $("demoPlayMsg").style.color = "";
+  let r;
+  try { r = await post("/api/demo/preview", {name}); } catch (e) { r = {ok: false, msg: "请求失败", msg_en: "Request failed"}; }
+  if (!r.ok) { $("demoPlayMsg").textContent = M(r); return; }
+  $("demoPlayMsg").textContent = L(`${r.name}${r.task ? "（" + r.task + "）" : ""}　从左到右：${r.labels.join("、")}`,
+                                   `${r.name}${r.task ? " (" + r.task + ")" : ""} — left to right: ${(r.labels_en || r.labels).join(", ")}`);
+  const v = $("demoVideo");
+  v.hidden = false; v.src = r.url + "?t=" + Date.now();
+  v.playbackRate = +$("demoRate").value;
+  v.play().catch(() => {});
+}
+$("btnDemoPlay").onclick = demoPlay;
+$("demoRate").onchange = () => { $("demoVideo").playbackRate = +$("demoRate").value; };
+$("btnDemo").onclick = async () => {
+  $("demoMsg").textContent = "";
+  const r = await act(() => demoRec ? post("/api/demo/stop") : post("/api/demo/start", {task: $("demoTask").value}));
+  $("demoMsg").textContent = M(r); $("demoMsg").style.color = r.ok ? "var(--ok)" : "";
+};
+$("btnDemoDiscard").onclick = async () => {
+  if (!demoLastName || !confirm(L(`删除 ${demoLastName}？删除后不能恢复。`, `Delete ${demoLastName}? This can't be undone.`))) return;
+  const r = await act(() => post("/api/demo/discard", {name: demoLastName}));
+  $("demoMsg").textContent = M(r); $("demoMsg").style.color = r.ok ? "var(--ok)" : "";
+};
+for (const id of ["zoomZ", "zoomX", "zoomY", "trimL", "trimT", "trimR", "trimB"]) $(id).onchange = zoomApply;
+$("zoomCam").onchange = () => { zoomShown = ""; $("zoomMsg").textContent = ""; };
+$("btnCam").onclick = async () => {
+  const r = await act(() => post(camOn ? "/api/cam_stop" : "/api/cam_start"));
+  $("camMsg").textContent = r.ok ? "" : M(r);
+};
+$("mock").onchange = () => last && render(last);
+document.querySelectorAll("[name=mode]").forEach(r => r.onchange = () => last && render(last));
+
+applyLang();
+autoModeUI();
+demoList();
+poll();
+setInterval(poll, 400);
+</script>
+</body>
+</html>

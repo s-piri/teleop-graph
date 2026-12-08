@@ -1,0 +1,11 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# Recorded data (grip runs, demos, arm logs) — large, kept on disk only
+runs/
+
+# Pre-git manual snapshots — history now lives in git
+backups/

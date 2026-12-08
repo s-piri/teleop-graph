@@ -16,6 +16,12 @@ Python modules; nodes are thin wrappers.
 - Logic lives in modules that import no `rclpy`; nodes wrap them.
 - Bags, plots and datasets are never committed. Shell scripts are LF line endings.
 
+## Reference code
+
+`reference/master-slave/` is a verbatim copy of the lab's working, non-ROS Nero
+teleop, kept to adapt from. Do not edit it. Colcon, ruff and pytest skip it. See
+`docs/handover/2026-12-08-master-slave.md`.
+
 ## Verification
 
 - `python -m pytest`
